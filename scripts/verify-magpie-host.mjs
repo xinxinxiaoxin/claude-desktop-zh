@@ -22,7 +22,7 @@ const options = {
   managedRoot: path.resolve(flags['--managed-root']), stateDirectory: path.join(temporary, 'state'),
   mode: 'copy', allowWrites: false, autoSync: false, runtimeAutoLoad: false
 };
-const spec = 'magpie-claude-zh';
+const spec = 'magpie-claude-zh-xinxin';
 fs.writeFileSync(path.join(temporary, 'plugins.json'), JSON.stringify({ plugins: [{ spec, options }] }));
 const child = spawn(flags['--bun'], ['run', path.resolve(flags['--host'])], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, cwd: temporary, env: { ...process.env, MAGPIE_NO_ACCOUNTS: '1' } });
 let stderr = '', next = 0;

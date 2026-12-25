@@ -82,13 +82,14 @@ export function runtimeSpec(source, catalogDirectory, locale) {
   localeValue(locale);
   const prepared = frontendPlan(source, catalogDirectory, locale);
   const runtime = prepared.application.targets.runtime;
-  const stores = [...runtime.text.matchAll(/var ([$\w]+)=[$\w]+\(\(e,t\)=>\(\{messages:\{\},messagesLocale:null,gates:\[\]/g)];
+  const stores = [...runtime.text.matchAll(/var ([$\w]+)=[$\w]+\(\([$\w]+,[$\w]+\)=>\(\{messages:\{\},messagesLocale:null,gates:\[\]/g)];
   if (stores.length !== 1) throw new Error('Unsupported language-store export. No snippet generated.');
   const storeExport = localNamedExport(runtime.text, stores[0][1]);
   const catalogs = prepared.catalogs[locale];
   return {
     locale, runtimeUrl: '/' + runtime.relative.replaceAll('\\', '/').replace(/^ion-dist\//, ''),
     runtimeSha256: sha256(Buffer.from(runtime.text)), storeExport,
+    coverage: prepared.report.coverage[locale],
     base: catalogs.base.messages, dynamic: catalogs.dynamic.messages,
   };
 }
@@ -124,7 +125,7 @@ export function buildRuntimeLocalization(source, catalogDirectory, locale, outpu
   catch (error) { for (const file of created) fs.unlinkSync(file); throw error; }
   return { output: path.resolve(output), specOutput: path.resolve(specOutput), pickerOutput: path.resolve(pickerOutput),
     automationManifest: path.resolve(manifestOutput), locale, runtimeUrl: spec.runtimeUrl, runtimeSha256: spec.runtimeSha256,
-    storeExport: spec.storeExport, baseMessages: Object.keys(spec.base).length, dynamicMessages: Object.keys(spec.dynamic).length,
+    storeExport: spec.storeExport, baseMessages: Object.keys(spec.base).length, dynamicMessages: Object.keys(spec.dynamic).length, coverage: spec.coverage,
     automaticNextLaunch: false, originalApplicationModified: false, originalProfileModifiedByBuilder: false };
 }
 

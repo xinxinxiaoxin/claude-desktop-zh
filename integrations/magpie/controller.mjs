@@ -26,7 +26,7 @@ export function createController(options = {}, runProcess = runCLI) {
   function configuration() {
     const project = path.resolve(options.projectDirectory || fileURLToPath(new URL('../../', import.meta.url)));
     const metadata = JSON.parse(fs.readFileSync(path.join(project, 'package.json'), 'utf8'));
-    if (metadata.name !== 'magpie-claude-zh') throw new Error('projectDirectory is not this project.');
+    if (metadata.name !== 'magpie-claude-zh-xinxin') throw new Error('projectDirectory is not this project.');
     // Bun on Windows can reject scandir in a readable WindowsApps package.
     // Use the project's required Node runtime for CLI filesystem operations.
     const executable = options.nodeExecutable || (process.platform === 'win32' && process.versions.bun ? 'node.exe' : process.execPath);
@@ -158,10 +158,15 @@ export function createController(options = {}, runProcess = runCLI) {
           try { return { ...await exportRuntime(), profileDirectory: detected.directory }; }
           catch (missing) {
             if (!/^(?:Error: )?Missing compatible zh-Han[st] base\/dynamic catalogs\./.test(missing.message)) throw missing;
+            const args = ['--locale', locale(), '--catalog-dir', selectedCatalog];
+            try {
+              await runProcess(config, ['catalog', 'refresh-runtime', ...optional('--source', sourceDirectory), ...args]);
+            } catch {
+              // Re-evaluate the combined catalogs even if one endpoint is down.
+              await Promise.allSettled(['base', 'dynamic'].map(kind =>
+                runProcess(config, ['catalog', 'fetch', '--kind', kind, ...args])));
+            }
           }
-          // Fresh installs need no manual cache/import command. Fetch accepts
-          // official catalog URLs only; export still verifies compatibility.
-          for (const kind of ['base', 'dynamic']) await runProcess(config, ['catalog', 'fetch', '--kind', kind, '--locale', locale(), '--catalog-dir', selectedCatalog]);
           return { ...await exportRuntime(), profileDirectory: detected.directory };
         }
       } finally { busy = false; phase = undefined; }
@@ -257,9 +262,10 @@ export async function createLocalizationSession(options, store, makeRuntime, own
   };
 }
 function runCLI(config, args) {
+  const timeout = args[0] === 'catalog' && args[1] === 'refresh-runtime' ? 105_000 : 45_000;
   return new Promise((resolve, reject) => {
-    execFile(config.executable, [config.cli, ...args], { cwd: config.cwd, windowsHide: true, timeout: 45_000, maxBuffer: 8 * 1024 * 1024, shell: false }, (error, stdout, stderr) => {
-      if (error) { reject(new Error(stderr.trim() || 'CLI failed or exceeded 45 seconds. Inspect the managed copy before retrying.')); return; }
+    execFile(config.executable, [config.cli, ...args], { cwd: config.cwd, windowsHide: true, timeout, maxBuffer: 8 * 1024 * 1024, shell: false }, (error, stdout, stderr) => {
+      if (error) { reject(new Error(stderr.trim() || 'CLI failed or timed out.')); return; }
       try { resolve(JSON.parse(stdout)); } catch { reject(new Error('CLI did not return JSON.')); }
     });
   });

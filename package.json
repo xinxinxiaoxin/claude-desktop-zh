@@ -1,7 +1,7 @@
 {
-  "name": "magpie-claude-zh",
-  "version": "1.3.0",
-  "description": "为原版 Claude Desktop 的第三方模式加载官方中文界面，保留原来的设置、会话和历史。默认简体中文。",
+  "name": "magpie-claude-zh-xinxin",
+  "version": "1.4.0",
+  "description": "Claude Desktop 第三方模式启动时自动汉化，显示词库匹配率，资源不足时自动更新简繁体词库。",
   "type": "module",
   "main": "./integrations/magpie/server.mjs",
   "exports": "./integrations/magpie/server.mjs",
@@ -17,14 +17,15 @@
     "check": "node bin/claude-3p-zh.mjs help",
     "prepack": "node scripts/check-package.mjs"
   },
-  "author": "polang233",
+  "author": "xinxinxiaoxin",
+  "contributors": ["polang233", "pawamamama"],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/polang233/claude-desktop-zh.git"
+    "url": "git+https://github.com/xinxinxiaoxin/claude-desktop-zh.git"
   },
-  "homepage": "https://github.com/polang233/claude-desktop-zh#readme",
+  "homepage": "https://github.com/xinxinxiaoxin/claude-desktop-zh#readme",
   "bugs": {
-    "url": "https://github.com/polang233/claude-desktop-zh/issues"
+    "url": "https://github.com/xinxinxiaoxin/claude-desktop-zh/issues"
   },
   "keywords": [
     "magpie",

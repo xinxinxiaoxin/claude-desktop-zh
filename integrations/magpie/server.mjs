@@ -12,7 +12,7 @@ import { preferenceStore, validatePreferences } from './preferences.mjs';
 
 const UNIX_EPOCH_TICKS = 621355968000000000n;
 const PROJECT_LINKS = {
-  repository: 'https://github.com/polang233/claude-desktop-zh',
+  repository: 'https://github.com/xinxinxiaoxin/claude-desktop-zh',
   author: 'https://github.com/polang233'
 };
 

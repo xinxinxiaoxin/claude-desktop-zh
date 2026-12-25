@@ -56,20 +56,20 @@ test('registry binds the actual plugin, saved options and enabled state', t => {
 test('registry accepts root, npm and GitHub installs and rejects ambiguous or unrelated owners', t => {
   const f = fixture(t);
   const write = entries => fs.writeFileSync(f.registry, JSON.stringify({ plugins: entries }));
-  for (const spec of [project, plugin, path.join(plugin, 'server.mjs'), 'magpie-claude-zh',
-    'magpie-claude-zh@0.1.0', 'magpie-claude-zh@latest', 'github:polang233/claude-desktop-zh',
-    'github:polang233/claude-desktop-zh#v0.1.0', 'https://github.com/polang233/claude-desktop-zh.git',
-    'github:polang233/claude-desktop-3p-zh']) {
+  for (const spec of [project, plugin, path.join(plugin, 'server.mjs'), 'magpie-claude-zh-xinxin',
+    'magpie-claude-zh-xinxin@0.1.0', 'magpie-claude-zh-xinxin@latest', 'github:xinxinxiaoxin/claude-desktop-zh',
+    'github:xinxinxiaoxin/claude-desktop-zh#v0.1.0', 'https://github.com/xinxinxiaoxin/claude-desktop-zh.git',
+    'git+https://github.com/xinxinxiaoxin/claude-desktop-zh.git#main']) {
     write([{ spec }]);
     assert.equal(registrySnapshot(f.root, {}).hash, sha256(fs.readFileSync(f.registry)), spec);
   }
-  for (const spec of ['magpie-claude-zh-other', 'github:someone/claude-desktop-zh',
-    'github:polang233/claude-desktop-zh-other', 'https://example.com/polang233/claude-desktop-zh',
-    'https://github.com/polang233/claude-desktop-zh/tree/main', path.dirname(project)]) {
+  for (const spec of ['magpie-claude-zh-xinxin-other', 'github:someone/claude-desktop-zh', 'github:polang233/claude-desktop-zh',
+    'github:xinxinxiaoxin/claude-desktop-zh-other', 'https://example.com/xinxinxiaoxin/claude-desktop-zh',
+    'https://github.com/xinxinxiaoxin/claude-desktop-zh/tree/main', path.dirname(project)]) {
     write([{ spec }]);
     assert.throws(() => registrySnapshot(f.root, {}), /changed/, spec);
   }
-  write([{ spec: project }, { spec: 'magpie-claude-zh' }]);
+  write([{ spec: project }, { spec: 'magpie-claude-zh-xinxin' }]);
   assert.throws(() => registrySnapshot(f.root, {}), /changed/);
 });
 
@@ -375,13 +375,15 @@ test('runtime controller uses the CLI and only imports after a missing-catalog r
   assert.deepEqual(refused, ['detect-3p', 'runtime-export']);
 });
 
-test('fresh install fetches official catalogs only after local and cache misses', async () => {
+test('official base can be combined with local catalogs even when the dynamic download fails', async () => {
   const calls = []; let attempts = 0;
   const c = createController({ projectDirectory: project }, async (_config, args) => {
     calls.push(args);
     if (args[0] === 'detect-3p') return { configured3p: true, provider: 'gateway', directory: 'bound-profile' };
     if (args[0] === 'runtime-export' && attempts++ < 2) throw Error('Missing compatible zh-Hans base/dynamic catalogs.');
     if (args[0] === 'catalog' && args[1] === 'cache') throw Error('No language cache found.');
+    if (args[1] === 'refresh-runtime') throw Error('Offline');
+    if (args[1] === 'fetch' && args.includes('dynamic')) throw Error('Dynamic catalog unavailable');
     return { automationManifest: 'manifest' };
   });
   const result = await c.prepareRuntime('new.js');

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
 import path from 'node:path';
-import { inspect, plan, prepareCopy, status, switchLocale, restore, launch, detect3p } from '../lib/install.mjs';
+import { inspect, plan, prepareCopy, status, switchLocale, restore, launch, detect3p, refreshRuntimeCatalogs } from '../lib/install.mjs';
 import { checkOriginal, planOriginal, applyOriginal, statusOriginal, switchOriginal, restoreOriginal } from '../lib/original.mjs';
 import { fetchCatalog, saveCatalog } from '../lib/catalogs.mjs';
 import { importCache } from '../lib/cache.mjs';
@@ -42,6 +42,7 @@ runtime-setup-restore --file <setup journal> [--profile-dir <Claude-3p directory
 catalog import --locale <locale> --kind base|dynamic --file <JSON> [--url <source>]
 catalog cache  --locale <locale> [--cache <Chromium Cache_Data directory>]
 catalog fetch  --locale <locale> [--kind base|dynamic] [--url <official URL>]
+catalog refresh-runtime --locale <locale> [--source <app>] [--catalog-dir <directory>]
 prepare-copy  [--source <app>] [--destination <new directory>] [--locale zh-Hans|zh-Hant]
               [--gateway-profile <configLibrary profile JSON>]
               OR --gateway-url <URL> --gateway-key-file <text file>
@@ -143,7 +144,8 @@ async function main() {
       if (subcommand === 'import') result = saveCatalog(directory(), locale(), kind, fs.readFileSync(required(options, 'file')), { source: 'user-import', ...(options.url ? { url: options.url } : {}) });
       else if (subcommand === 'cache') result = options.cache ? importCache(options.cache, directory(), locale()) : importDiscoveredCaches(directory(), locale());
       else if (subcommand === 'fetch') result = await fetchCatalog(directory(), locale(), kind, options.url ?? `https://claude.ai/i18n/${kind === 'dynamic' ? 'dynamic/' : ''}${locale()}.json`);
-      else throw new Error('Use catalog import, cache, or fetch.');
+      else if (subcommand === 'refresh-runtime') result = await refreshRuntimeCatalogs(source(), directory(), locale());
+      else throw new Error('Use catalog import, cache, fetch, or refresh-runtime.');
       break;
     }
     case 'prepare-copy': {

@@ -7,7 +7,7 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 const read = file => JSON.parse(fs.readFileSync(path.join(root, file), 'utf8'));
 const pkg = read('package.json');
 const folder = read('integrations/magpie/package.json');
-assert.equal(pkg.name, 'magpie-claude-zh');
+assert.equal(pkg.name, 'magpie-claude-zh-xinxin');
 assert.notEqual(pkg.private, true);
 assert.equal(pkg.main, './integrations/magpie/server.mjs');
 assert.equal(pkg.exports, pkg.main);

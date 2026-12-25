@@ -59,7 +59,7 @@ test('unified page saves preferences, handles failures, and switches panels with
 
 test('visible stage prioritizes loading and follows the final result without rechecking application files', async () => {
   const ui = pageFixture(), calls = [];
-  let poll, runtime = { state: 'watching' };
+  let poll, runtime = { state: 'watching', coverage: { base: { matched: 918, total: 1000 }, dynamic: { matched: 42, total: 42 } } };
   await vm.runInNewContext(app, {
     ...ui, URLSearchParams, location: { hash: '#token=' + 'a'.repeat(64), pathname: '/' }, history: { replaceState() {} },
     setInterval(callback) { poll = callback; },
@@ -73,6 +73,7 @@ test('visible stage prioritizes loading and follows the final result without rec
   const stage = ui.elements.get('live-stage');
   assert.equal(ui.elements.get('method').disabled, false);
   assert.match(stage.textContent, /已就绪/);
+  assert.match(ui.elements.get('coverage').textContent, /91.80%.*918\/1000.*42\/42/);
   runtime = { state: 'watching', progress: 'loading', lastResult: 'Applied' };
   await poll(); assert.match(stage.textContent, /正在加载/);
   runtime = { state: 'watching', lastResult: 'FocusChanged' };

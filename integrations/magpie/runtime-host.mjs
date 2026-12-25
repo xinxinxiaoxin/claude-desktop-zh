@@ -15,6 +15,7 @@ const canonical = value => JSON.stringify(value && typeof value === 'object'
   : value);
 const samePath = (a, b) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
 const UPDATE_POLL_MS = 15_000;
+const CATALOG_RETRY_MS = 6 * 60 * 60 * 1000;
 const MAX_STARTUP_RETRIES = 3;
 const WATCHER_BUSY = 32;
 const OWNER_LOST = 33;
@@ -26,14 +27,20 @@ function preparationFailure(error) {
     failureCode: 'catalog-download-denied',
     message: '官方语言文件下载被拒绝。现有中文资源不足，请稍后重新启用插件重试。'
   };
-  if (/Missing compatible zh-Han[st] base\/dynamic catalogs/.test(text)) return {
-    failureCode: 'catalog-coverage-low',
-    message: '中文资源覆盖率需达到 90%。请更新语言资源后重新启用插件。'
+  if (/Missing compatible zh-Han[st] base\/dynamic catalogs/.test(text)) {
+    const counts = text.match(/Matched (\d+)\/(\d+), dynamic (\d+)\/(\d+)\./);
+    const detail = counts && +counts[2] > 0
+      ? '当前基础词库匹配 ' + (100 * counts[1] / counts[2]).toFixed(2) + '%（' + counts[1] + '/' + counts[2] + '），动态词库 ' + counts[3] + '/' + counts[4] + '。' : '';
+    return { failureCode: 'catalog-coverage-low',
+      message: detail + '基础词库需匹配至少 90%。6 小时后自动重试。' };
+  }
+  if (/Runtime catalog hash mismatch/.test(text)) return {
+    failureCode: 'catalog-changed', message: '已下载的中文词库校验失败，请重新获取词库。'
   };
   if (/Gateway|No 3p/.test(text)) return {
     failureCode: 'gateway-not-configured', message: '请先在 Claude 中配置 Gateway 或其他受支持的第三方推理服务，再重新启用插件。'
   };
-  if (/Unsupported|anchor changed|Language runtime changed/.test(text)) return {
+  if (/Unsupported|anchor changed|Language runtime changed|ASAR entry not found: i18n/.test(text)) return {
     failureCode: 'frontend-changed', message: '当前 Claude 的语言模块尚未适配，请检查插件更新。'
   };
   return { failureCode: 'preparation-failed', message: '中文准备失败。请检查 Node.js 22 或以上版本及网络连接，再重新启用插件。' };
@@ -43,10 +50,8 @@ function identifiesPlugin(spec) {
   if (path.isAbsolute(spec)) {
     return [projectDirectory, pluginDirectory, path.join(pluginDirectory, 'server.mjs')].some(directory => samePath(spec, directory));
   }
-  if (/^magpie-claude-zh(?:@[^/\s]+)?$/.test(spec)) return true;
-  // GitHub installs use github:owner/repo until npm has a matching release.
-  // Keep the previous repository URL working through GitHub's rename redirect.
-  return /^(?:github:|(?:git\+)?https:\/\/github\.com\/)polang233\/claude-desktop(?:-3p)?-zh(?:\.git)?(?:#[a-z0-9._/-]+)?$/i.test(spec);
+  if (/^magpie-claude-zh-xinxin(?:@[^/\s]+)?$/.test(spec)) return true;
+  return /^(?:github:|(?:git\+)?https:\/\/github\.com\/)xinxinxiaoxin\/claude-desktop-zh(?:\.git)?(?:#[a-z0-9._/-]+)?$/i.test(spec);
 }
 
 export function registrySnapshot(directory, options) {
@@ -67,7 +72,7 @@ export function createRuntimeHost(input, options, controller, dependencies = {})
   const registry = dependencies.registrySnapshot ?? registrySnapshot;
   const pollInterval = dependencies.pollIntervalMs ?? UPDATE_POLL_MS;
   let current = { state: 'not-started', locale: options.locale ?? 'zh-Hans', automaticNextLaunch: false };
-  let starting, pending, retiring, timer, watcher, stateFile, owner, attemptedRevision, preferenceHash, restart;
+  let starting, pending, retiring, timer, watcher, stateFile, owner, attemptedRevision, preferenceHash, restart, retryCatalogAt;
   let stopRequested = false, ownerChanged = false;
   function publish(next) {
     const previous = current;
@@ -154,7 +159,7 @@ export function createRuntimeHost(input, options, controller, dependencies = {})
     let resolveExit;
     const active = { stopFile, finished: new Promise(resolve => { resolveExit = resolve; }), stopping: false };
     watcher = active;
-    publish({ ...current, state: 'starting' });
+    publish({ ...current, state: 'starting', coverage: bundle.coverage });
     let output = '', reachedWatching = false;
     child.stdout.on('data', chunk => {
       if (watcher !== active || active.stopping) return;
@@ -221,7 +226,8 @@ export function createRuntimeHost(input, options, controller, dependencies = {})
       await stopWatcher();
       return;
     }
-    if (!ownsRegistry() || binding.revision === attemptedRevision) return;
+    if (!ownsRegistry()) return;
+    if (binding.revision === attemptedRevision && !(retryCatalogAt && Date.now() >= retryCatalogAt)) return;
     if (controller.state?.().busy) return;
     if (restart?.revision !== binding.revision) restart = undefined;
     if (restart && Date.now() < restart.after) return;
@@ -231,6 +237,7 @@ export function createRuntimeHost(input, options, controller, dependencies = {})
     if (!ownsRegistry()) return;
     if (controller.state?.().busy) return;
     attemptedRevision = binding.revision;
+    retryCatalogAt = undefined;
     releaseRun();
     const base = dependencies.runtimeDirectory ?? path.join(defaultLayout().originalStateDirectory, 'runtime');
     assertPlainDirectory(base);
@@ -257,7 +264,9 @@ export function createRuntimeHost(input, options, controller, dependencies = {})
     pending = reconcile().catch(error => {
       if (!stopRequested && !ownerChanged) {
         const retry = restart !== undefined && attemptedRevision === restart.revision && retryWatcher(restart.revision);
-        publish({ ...current, state: 'preparation-failed', automaticNextLaunch: retry, ...preparationFailure(error) });
+        const failure = preparationFailure(error);
+        if (failure.failureCode === 'catalog-coverage-low') retryCatalogAt = Date.now() + CATALOG_RETRY_MS;
+        publish({ ...current, state: 'preparation-failed', automaticNextLaunch: retry, ...failure });
       }
     }).then(() => {
       if (ownerChanged) void Promise.resolve(stopWatcher()).then(releaseRun).catch(() => {});

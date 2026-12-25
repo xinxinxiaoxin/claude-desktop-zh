@@ -37,7 +37,7 @@ export function createWorkbench(options = {}, runProcess, sharedController, sett
 
   function runtimeState() {
     const runtime = settings.runtime?.();
-    return runtime && { state: runtime.state, progress: runtime.progress, lastResult: runtime.lastResult, message: runtime.message };
+    return runtime && { state: runtime.state, progress: runtime.progress, lastResult: runtime.lastResult, message: runtime.message, coverage: runtime.coverage };
   }
   function touch() {
     clearTimeout(idleTimer);

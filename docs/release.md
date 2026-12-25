@@ -1,16 +1,6 @@
-# npm 发布与插件收录
+# GitHub 发布与安装
 
-项目为 `claude-desktop-zh`，npm 包为 `magpie-claude-zh`，当前版本为 `1.3.0`。
-
-1.3.0 已发布，npm 的 `latest` 指向 1.3.0。两个平台的下载包逐字节一致。 [npm](https://www.npmjs.com/package/magpie-claude-zh/v/1.3.0) · [GitHub Release](https://github.com/polang233/claude-desktop-zh/releases/tag/v1.3.0)
-
-## 发布内容
-
-根目录 `package.json` 提供 magpie 入口、设置页、简介和内嵌图标。npm 包包含 CLI、运行时脚本、Windows 适配器源码、内置补丁与恢复器，以及使用文档。运行时方式使用的官方语言文件由插件在本机获取。
-
-已有文件夹安装的用户，先在 magpie 中移除原安装条目，再添加 `magpie-claude-zh`。插件继续使用本机已有状态和备份目录。
-
-原有数据与备份路径继续使用当前目录标识。项目目录保持原位置，已有文件夹安装可继续使用。
+维护仓库为 [xinxinxiaoxin/claude-desktop-zh](https://github.com/xinxinxiaoxin/claude-desktop-zh)。本版打包名称为 `magpie-claude-zh-xinxin`，安装来源为 `github:xinxinxiaoxin/claude-desktop-zh`。上游的 npm 包 `magpie-claude-zh` 仍由原作者维护。
 
 ## 检查与打包
 
@@ -24,21 +14,6 @@ npm pack --pack-destination <release-dir>
 
 ## 发布
 
-确认 GitHub 仓库名为 `polang233/claude-desktop-zh`，根目录及入口文件已进入默认分支。仓库简介与 npm 描述使用：
+在独立喜鹊宿主验证插件入口、页面和启动加载。确认安装步骤与本版一致后推送主分支，按根目录版本号创建标签并将测试过的打包文件附在 GitHub Release 上。保留 `magpie-plugin` topic。发布后从 GitHub 安装并检查插件版本、设置页与监听状态。
 
-> 为原版 Claude Desktop 的第三方模式加载官方中文界面，保留原来的设置、会话和历史。默认简体中文。
-
-仓库保留 `magpie-plugin` topic。magpie 会在“发现 → 非官方插件 · GitHub”中读取仓库、简介及根目录图标；npm 的 repository 与仓库一致时，安装来源切换为 npm。
-
-在 npm 登录后发布已验收的 tarball：
-
-```sh
-npm login --registry=https://registry.npmjs.org/
-npm publish <release-dir>/magpie-claude-zh-1.3.0.tgz --access public
-```
-
-发布后核对 npm 的版本、repository、main、magpie.icon，并在真实 magpie 中刷新列表、安装、确认默认简体。首次准备及下次原入口启动按[安装步骤](first-install.md)验收。
-
-magpie 对 GitHub 列表有约十分钟缓存；仓库被索引及实际卡片可见需要另行核对。
-
-规则来源：[magpie 插件文档](https://usemagpie.ai/docs/plugins)。
+[安装步骤](first-install.md) · [喜鹊插件开发手册](https://usemagpie.ai/docs/zh/plugins)

@@ -163,6 +163,40 @@ public static class RuntimeConsoleBridge {
         return -1;
     }
     public static bool EmptyPrompt(string value) { return value=="" || value=="\n" || value=="\r" || value=="\r\n"; }
+    static bool OwnedTools(IntPtr owner,IntPtr target,int ownerPid,int pid) {
+        return owner!=IntPtr.Zero && ownerPid==pid && (target==IntPtr.Zero || owner==target);
+    }
+    static bool UniquePrompt(AutomationElement root,out AutomationElement prompt) {
+        prompt=null;
+        foreach(AutomationElement edit in root.FindAll(TreeScope.Descendants,new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Edit))) {
+            if(!ConsolePrompt(edit.Current.Name))continue;
+            if(prompt!=null)return false;
+            prompt=edit;
+        }
+        return true;
+    }
+    static void CloseOwnedTools(Process process,string exe,long started,IntPtr handle,string property) {
+        // Enter can replace the editor. Inspect the current input, never the
+        // pre-submit UIA node. Leave user windows and unfinished input alone.
+        for(int attempt=0;attempt<6;attempt++) {
+            if(attempt>0)Thread.Sleep(100);
+            if(!Identity(process,exe,started) || Pid(GetForegroundWindow())!=process.Id)return;
+            IntPtr owner=GetProp(handle,property);
+            if(!OwnedTools(owner,watchWindow,(int)Pid(owner),process.Id) || !IsWindowVisible(handle)
+                || !MatchingTools(Title(handle),(int)Pid(handle),process.Id))return;
+            try {
+                AutomationElement prompt;
+                if(!UniquePrompt(AutomationElement.FromHandle(handle),out prompt))return;
+                object pattern;
+                if(prompt==null || !prompt.TryGetCurrentPattern(ValuePattern.Pattern,out pattern))continue;
+                if(prompt.Current.ProcessId!=process.Id || !EmptyPrompt(((ValuePattern)pattern).Current.Value))return;
+                if(GetProp(handle,property)==owner && Pid(GetForegroundWindow())==process.Id
+                    && MatchingTools(Title(handle),(int)Pid(handle),process.Id))
+                    PostMessage(handle,0x10,IntPtr.Zero,IntPtr.Zero);
+                return;
+            } catch(ElementNotAvailableException) { /* Wait for the replacement prompt. */ }
+        }
+    }
     public static string PromptShape(string value) {
         if(value=="")return "empty";
         if(EmptyPrompt(value))return "single-line-break";
@@ -369,33 +403,45 @@ public static class RuntimeConsoleBridge {
             int dialogPid=(int)Pid(handle);
             long dialogStart=Process.GetProcessById(dialogPid).StartTime.ToUniversalTime().Ticks;
             if(observedStart!=0 && (dialogPid!=pickerForegroundPid || dialogStart!=observedStart))return "CatalogDialogIdentityChanged";
-            var root=AutomationElement.FromHandle(handle);
-            AutomationElement filename=null,open=null;
-            IntPtr nativeOpen=GetDlgItem(handle,1);
-            if(!NativeOpenButton(handle,nativeOpen,dialogPid))nativeOpen=IntPtr.Zero;
-            filenameCandidates=0; openCandidates=0;
-            foreach(AutomationElement edit in root.FindAll(TreeScope.Descendants,new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Edit))) {
-                var parent=TreeWalker.ControlViewWalker.GetParent(edit);
-                if(FileNameField(edit.Current.Name,edit.Current.AutomationId,parent==null?"":parent.Current.AutomationId)) { filenameCandidates++; filename=edit; }
+            IntPtr nativeOpen;
+            object invokeObject=null;
+            try {
+                var root=AutomationElement.FromHandle(handle);
+                AutomationElement filename=null,open=null;
+                nativeOpen=GetDlgItem(handle,1);
+                if(!NativeOpenButton(handle,nativeOpen,dialogPid))nativeOpen=IntPtr.Zero;
+                filenameCandidates=0; openCandidates=0;
+                foreach(AutomationElement edit in root.FindAll(TreeScope.Descendants,new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Edit))) {
+                    var parent=TreeWalker.ControlViewWalker.GetParent(edit);
+                    if(FileNameField(edit.Current.Name,edit.Current.AutomationId,parent==null?"":parent.Current.AutomationId)) { filenameCandidates++; filename=edit; }
+                }
+                if(nativeOpen!=IntPtr.Zero)openCandidates=1;
+                else {
+                    var openLocator=new OrCondition(new PropertyCondition(AutomationElement.AutomationIdProperty,"1"),new PropertyCondition(AutomationElement.NameProperty,"打开(O)"),new PropertyCondition(AutomationElement.NameProperty,"Open"),new PropertyCondition(AutomationElement.NameProperty,"開啟(O)"));
+                    foreach(AutomationElement button in root.FindAll(TreeScope.Descendants,openLocator))
+                        if(OpenFileButton(button.Current.Name,button.Current.AutomationId)) { openCandidates++; open=button; }
+                }
+                if(filenameCandidates>1 || openCandidates>1)return "AmbiguousCatalogControls";
+                if(filename==null || (open==null && nativeOpen==IntPtr.Zero)) { catalogDialogState=filename==null?"FileNameNotFound":"OpenButtonNotFound"; Thread.Sleep(150); continue; }
+                object valueObject;
+                if(!filename.TryGetCurrentPattern(ValuePattern.Pattern,out valueObject) || ((ValuePattern)valueObject).Current.IsReadOnly)return "CatalogFileNameNotEditable";
+                if(nativeOpen==IntPtr.Zero && !open.TryGetCurrentPattern(InvokePattern.Pattern,out invokeObject))return "CatalogOpenNotInvokable";
+                if(!CatalogForeground(process,exe,started,handle,dialogPid,dialogStart,"PickerBeforeFill"))return "FocusChanged";
+                filename.SetFocus();
+                if(!CatalogForeground(process,exe,started,handle,dialogPid,dialogStart,"PickerFileNameFocus") || !Same(filename,AutomationElement.FocusedElement))return "CatalogFileNameFocusNotVerified";
+                var value=(ValuePattern)valueObject;
+                value.SetValue(catalog);
+                if(value.Current.Value!=catalog)return "CatalogFileNameNotVerified";
+                if(!CatalogForeground(process,exe,started,handle,dialogPid,dialogStart,"PickerBeforeOpen") || !Same(filename,AutomationElement.FocusedElement))return "FocusChanged";
+            } catch(ElementNotAvailableException) {
+                // Windows can rebuild the filename controls as the picker first
+                // appears. Resolve them again only on the same verified dialog,
+                // and never retry an Open request with an uncertain outcome.
+                if(!CatalogForeground(process,exe,started,handle,dialogPid,dialogStart,"PickerRefresh"))return "FocusChanged";
+                catalogDialogState="WaitingForControls";
+                Thread.Sleep(150);
+                continue;
             }
-            if(nativeOpen!=IntPtr.Zero)openCandidates=1;
-            else {
-                var openLocator=new OrCondition(new PropertyCondition(AutomationElement.AutomationIdProperty,"1"),new PropertyCondition(AutomationElement.NameProperty,"打开(O)"),new PropertyCondition(AutomationElement.NameProperty,"Open"),new PropertyCondition(AutomationElement.NameProperty,"開啟(O)"));
-                foreach(AutomationElement button in root.FindAll(TreeScope.Descendants,openLocator))
-                    if(OpenFileButton(button.Current.Name,button.Current.AutomationId)) { openCandidates++; open=button; }
-            }
-            if(filenameCandidates>1 || openCandidates>1)return "AmbiguousCatalogControls";
-            if(filename==null || (open==null && nativeOpen==IntPtr.Zero)) { catalogDialogState=filename==null?"FileNameNotFound":"OpenButtonNotFound"; Thread.Sleep(150); continue; }
-            object valueObject,invokeObject=null;
-            if(!filename.TryGetCurrentPattern(ValuePattern.Pattern,out valueObject) || ((ValuePattern)valueObject).Current.IsReadOnly)return "CatalogFileNameNotEditable";
-            if(nativeOpen==IntPtr.Zero && !open.TryGetCurrentPattern(InvokePattern.Pattern,out invokeObject))return "CatalogOpenNotInvokable";
-            if(!CatalogForeground(process,exe,started,handle,dialogPid,dialogStart,"PickerBeforeFill"))return "FocusChanged";
-            filename.SetFocus();
-            if(!CatalogForeground(process,exe,started,handle,dialogPid,dialogStart,"PickerFileNameFocus") || !Same(filename,AutomationElement.FocusedElement))return "CatalogFileNameFocusNotVerified";
-            var value=(ValuePattern)valueObject;
-            value.SetValue(catalog);
-            if(value.Current.Value!=catalog)return "CatalogFileNameNotVerified";
-            if(!CatalogForeground(process,exe,started,handle,dialogPid,dialogStart,"PickerBeforeOpen") || !Same(filename,AutomationElement.FocusedElement))return "FocusChanged";
             catalogDialogState="OpenRequested";
             if(nativeOpen!=IntPtr.Zero) {
                 if(!NativeOpenButton(handle,nativeOpen,dialogPid))return "CatalogOpenIdentityChanged";
@@ -648,10 +694,10 @@ public static class RuntimeConsoleBridge {
         }
         if(tools.Count!=1)return tools.Count==0?"DevToolsNotAvailable":"AmbiguousDevTools";
         IntPtr handle=tools[0];
-        // Ownership follows the lifetime of this native window, including a focus retry.
+        // Both watch and ApplyOnce retries can reuse a window opened by this
+        // manifest. Windows drops the property when the native window is destroyed.
         string property="ClaudeZhTools."+manifestMarker;
-        if(opened && watchWindow!=IntPtr.Zero)SetProp(handle,property,watchWindow);
-        bool ownsTools=opened || (watchWindow!=IntPtr.Zero && GetProp(handle,property)==watchWindow);
+        if(opened)SetProp(handle,property,watchWindow!=IntPtr.Zero?watchWindow:foreground);
         // An existing undocked DevTools window can be behind Claude. UIA SetFocus
         // alone does not activate its top-level window. Switch only within the
         // already-foreground verified Claude process, never from another app.
@@ -705,8 +751,7 @@ public static class RuntimeConsoleBridge {
         else return "ConsoleTabNotSelectable";
         AutomationElement prompt=null;
         while(prompt==null && clock.ElapsedMilliseconds<timeout) {
-            var edits=root.FindAll(TreeScope.Descendants,new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Edit));
-            foreach(AutomationElement edit in edits)if(ConsolePrompt(edit.Current.Name)) { if(prompt!=null)return "AmbiguousConsolePrompt"; prompt=edit; }
+            if(!UniquePrompt(root,out prompt))return "AmbiguousConsolePrompt";
             if(prompt==null)Thread.Sleep(150);
         }
         if(prompt==null)return "ConsolePromptNotFound";
@@ -745,12 +790,8 @@ public static class RuntimeConsoleBridge {
             // Resolve the unique current prompt without writing or moving focus;
             // require both exact payload readback and focus on that current node.
             try {
-                AutomationElement current=null;
-                foreach(AutomationElement edit in root.FindAll(TreeScope.Descendants,new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Edit))) {
-                    if(!ConsolePrompt(edit.Current.Name))continue;
-                    if(current!=null)return "AmbiguousConsolePrompt";
-                    current=edit;
-                }
+                AutomationElement current;
+                if(!UniquePrompt(root,out current))return "AmbiguousConsolePrompt";
                 object currentValue;
                 if(current!=null && current.Current.ProcessId==pid && current.Current.IsEnabled && !current.Current.IsOffscreen
                     && current.TryGetCurrentPattern(ValuePattern.Pattern,out currentValue)) {
@@ -758,7 +799,7 @@ public static class RuntimeConsoleBridge {
                     string written=observed.Current.Value; writtenValueLength=written.Length;
                     promptHasFocus=Same(current,AutomationElement.FocusedElement);
                     if(!observed.Current.IsReadOnly && EditorMatches(written,script) && promptHasFocus) {
-                        prompt=current; value=observed; verified=true; break;
+                        prompt=current; verified=true; break;
                     }
                 }
             } catch(ElementNotAvailableException) { /* Wait for the replacement node. */ }
@@ -810,9 +851,7 @@ public static class RuntimeConsoleBridge {
                 // 窗口销毁时由系统清除，避免宿主更换后再次打开同一窗口的开发者工具。
                 if(watchWindow!=IntPtr.Zero && Pid(watchWindow)==pid && Identity(process,exe,started))
                     SetProp(watchWindow,AppliedProperty,new IntPtr(1));
-                // Close only the exact DevTools window opened by this invocation.
-                if(ownsTools && Pid(GetForegroundWindow())==pid && EmptyPrompt(value.Current.Value) && IsWindowVisible(handle) && MatchingTools(Title(handle),(int)Pid(handle),pid))
-                    PostMessage(handle,0x10,IntPtr.Zero,IntPtr.Zero);
+                CloseOwnedTools(process,exe,started,handle,property);
                 return "Applied";
             }
             Thread.Sleep(200);
@@ -841,6 +880,11 @@ public static class RuntimeConsoleBridge {
         Require(!FrontendDocument("app://localhost/epitaxy",5,5,false,true));
         Require(!FrontendDocument("app://localhost/epitaxy",5,5,true,false));
         Require(DevToolsTarget("DevTools - app://localhost/new",5,5));
+        Require(OwnedTools(new IntPtr(10),IntPtr.Zero,5,5)); // ApplyOnce retry
+        Require(OwnedTools(new IntPtr(10),new IntPtr(10),5,5));
+        Require(!OwnedTools(IntPtr.Zero,IntPtr.Zero,5,5)); // manually opened
+        Require(!OwnedTools(new IntPtr(10),new IntPtr(11),5,5));
+        Require(!OwnedTools(new IntPtr(10),IntPtr.Zero,6,5));
         watchWindow=new IntPtr(10); watchKind="setup";
         Require(RendererKind(null,true,false)=="setup");
         Require(RendererKind(new Uri("app://localhost/"),true,true)=="setup");

@@ -1,5 +1,9 @@
 # 开发交接
 
+## 1.4.0 独立维护版
+
+基于 polang233 1.3.0，安装来源见 [GitHub 发布与安装](docs/release.md)。适配 Claude 20 缺少单独英文词库的打包版本。Windows 20.3155.1.0 简体实测一次提交，主窗口确认，两个辅助窗口自动关闭。以下为上游历史记录。
+
 ## 2026-12-17 发布 1.3.0
 
 合并了 [@pawamamama](https://github.com/pawamamama) 的 [PR #12](https://github.com/polang233/claude-desktop-zh/pull/12)，限制监听启动重试，跳过已经加载中文的窗口。新增 Claude 19 设置页及第三方推理配置识别，运行时可回退到随包的 javaht 简繁体词库。

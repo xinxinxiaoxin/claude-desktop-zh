@@ -16,7 +16,8 @@ test('published tarball installs and loads by package name with its runtime and 
     cwd: project, encoding: 'utf8', windowsHide: true, timeout: 45000,
     env: { ...process.env, npm_config_cache: path.join(root, 'npm-cache') }
   });
-  const [packed] = JSON.parse(npm('pack', '--json', '--ignore-scripts', '--pack-destination', root));
+  // npm 12 keys the results by package name. Earlier versions return an array.
+  const [packed] = Object.values(JSON.parse(npm('pack', '--json', '--ignore-scripts', '--pack-destination', root)));
   const files = packed.files.map(file => file.path);
   assert.equal(files.some(file => file.includes('.runtime-session')), false, 'Never publish local UI session capabilities');
   for (const required of ['integrations/magpie/server.mjs', 'integrations/magpie/page/index.html',
@@ -35,14 +36,14 @@ test('published tarball installs and loads by package name with its runtime and 
   fs.mkdirSync(staging);
   fs.writeFileSync(path.join(staging, 'package.json'), '{"private":true,"type":"module"}\n');
   npm('install', '--prefix', staging, '--ignore-scripts', '--no-audit', '--no-fund', '--package-lock=false', path.join(root, packed.filename));
-  const installed = path.join(staging, 'node_modules/magpie-claude-zh');
+  const installed = path.join(staging, 'node_modules/magpie-claude-zh-xinxin');
   const run = file => execFileSync(process.execPath, [file, 'help'], { cwd: staging, encoding: 'utf8', windowsHide: true });
   const version = JSON.parse(fs.readFileSync(path.join(project, 'package.json'))).version;
   assert(run(path.join(installed, 'bin/claude-3p-zh.mjs')).startsWith('claude-desktop-zh ' + version + ' '));
   run(path.join(installed, 'scripts/check-package.mjs'));
   const smoke = path.join(staging, 'smoke.mjs');
   fs.writeFileSync(smoke, `
-    import { ClaudeChinesePlugin } from 'magpie-claude-zh';
+    import { ClaudeChinesePlugin } from 'magpie-claude-zh-xinxin';
     const hooks = await ClaudeChinesePlugin({}, { runtimeAutoLoad: false });
     const status = JSON.parse(await hooks.tool.claude_zh_sync_status.execute());
     console.log(JSON.stringify({ state: status.runtime.state, locale: status.runtime.locale }));
@@ -54,7 +55,7 @@ test('published tarball installs and loads by package name with its runtime and 
   assert(fs.existsSync(path.join(installed, pkg.magpie.page.file)));
   assert(fs.existsSync(path.join(installed, pkg.magpie.page.icon)));
   const { registrySnapshot } = await import(pathToFileURL(path.join(installed, 'integrations/magpie/runtime-host.mjs')));
-  for (const spec of [installed, 'magpie-claude-zh@0.1.0', 'github:polang233/claude-desktop-zh#v0.1.0']) {
+  for (const spec of [installed, 'magpie-claude-zh-xinxin@0.1.0', 'github:xinxinxiaoxin/claude-desktop-zh#v0.1.0']) {
     fs.writeFileSync(path.join(staging, 'plugins.json'), JSON.stringify({ plugins: [{ spec }] }));
     assert.equal(registrySnapshot(staging, {}).hash.length, 64);
   }

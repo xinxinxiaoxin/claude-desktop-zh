@@ -47,6 +47,7 @@ test('independent CLI hosts share one catalog build and keep their own acknowled
   };
   const hosts = await Promise.all(['first', 'second', 'third', 'fourth'].map(run));
   assert.equal(hosts.filter(host => !host.reused).length, 1);
+  assert.ok(hosts.every(host => host.coverage.base.coverage === 1));
   assert.equal(new Set(hosts.map(host => host.manifest.successMarker)).size, 4);
   const specs = hosts.map(host => host.manifest.catalogFile);
   assert.equal(new Set(specs).size, 4);

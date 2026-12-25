@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="zh-Hans">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light dark"><title>Claude 中文</title><link rel="icon" href="icon.png"><link rel="stylesheet" href="style.css?v=methods-3"><script src="app.js?v=third-party-1" defer></script></head>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light dark"><title>Claude 中文</title><link rel="icon" href="icon.png"><link rel="stylesheet" href="style.css?v=methods-3"><script src="app.js?v=1.4.0" defer></script></head>
 <body><main class="workspace">
 <header class="identity">
   <img class="mascot" src="icon.png" width="256" height="256" alt="" fetchpriority="high">
@@ -9,20 +9,20 @@
     <p id="plugin-version" class="version" hidden></p>
   </div>
   <nav class="project-links" aria-label="项目和作者">
-    <a id="repository-link" class="project-link" href="https://github.com/polang233/claude-desktop-zh" target="_blank" rel="noreferrer noopener">
+    <a id="repository-link" class="project-link" href="https://github.com/xinxinxiaoxin/claude-desktop-zh" target="_blank" rel="noreferrer noopener">
       <svg width="24" height="24" viewBox="-2 -2 20 20" fill="currentColor" aria-hidden="true">
         <path d="M6.766 11.695C4.703 11.437 3.25 9.904 3.25 7.92c0-.806.281-1.677.75-2.258-.203-.532-.172-1.662.062-2.129.626-.081 1.469.258 1.969.726.594-.194 1.219-.291 1.985-.291.765 0 1.39.097 1.953.274.484-.451 1.343-.79 1.969-.709.218.435.25 1.564.046 2.113.5.613.766 1.436.766 2.274 0 1.984-1.453 3.485-3.547 3.759.531.355.891 1.129.891 2.016v1.678c0 .484.39.758.859.564C13.781 14.824 16 11.905 16 8.291 16 3.726 12.406 0 7.984 0 3.562 0 0 3.726 0 8.291c0 3.581 2.203 6.55 5.172 7.663A.595.595 0 0 0 6 15.389v-1.291c-.219.097-.5.162-.75.162-1.031 0-1.641-.581-2.078-1.662-.172-.435-.36-.693-.719-.742-.187-.016-.25-.097-.25-.193 0-.194.313-.339.625-.339.453 0 .844.29 1.25.887.313.468.641.678 1.031.678.391 0 .641-.146 1-.516.266-.275.469-.517.657-.678Z"/>
       </svg>
       <span>claude-desktop-zh</span><span class="external-arrow" aria-hidden="true">↗</span>
     </a>
-    <a id="author-link" class="project-link" href="https://github.com/polang233" target="_blank" rel="noreferrer noopener"><img class="author-avatar" src="author-avatar.jpg" width="24" height="24" alt=""><span>看看他还做了什么</span><span class="external-arrow" aria-hidden="true">↗</span></a>
+    <a id="author-link" class="project-link" href="https://github.com/polang233" target="_blank" rel="noreferrer noopener"><img class="author-avatar" src="author-avatar.jpg" width="24" height="24" alt=""><span>原作者 polang233</span><span class="external-arrow" aria-hidden="true">↗</span></a>
     <p id="project-link-status" class="project-link-status" role="status"></p>
   </nav>
 </header>
 <div class="content">
 <div class="tabs" role="tablist" aria-label="插件功能"><button id="settings-tab" type="button" role="tab" aria-selected="true" tabindex="0">语言设置</button><button id="maintenance-tab" type="button" role="tab" aria-selected="false" tabindex="-1">资源维护</button></div>
 <section id="settings-panel" role="tabpanel" aria-labelledby="settings-tab"><div class="panel-body">
-<p class="description">在 Claude 的第三方 Gateway 模式中使用官方中文界面，保留原设置和会话。从原来的入口打开 Claude 即可。</p>
+<p class="description">保留 Claude 第三方模式的设置和会话，从原入口启动即可。词库不足时自动从 javaht 项目补充中文译文。</p>
 <form id="preferences-form"><label class="field" for="locale"><span>语言</span><select id="locale" disabled><option value="zh-Hans">简体中文</option><option value="zh-Hant">繁體中文</option></select></label>
 <label id="method-row" class="field" for="method"><span>汉化方式</span><select id="method" aria-describedby="method-note" disabled><option value="runtime">启动时加载</option><option value="in-place">写入安装资源</option><option value="third-party">内置补丁（需管理员）</option></select></label>
 <p id="method-note" class="method-note">正在检查安装资源…</p>
@@ -30,6 +30,7 @@
 <div id="resource-actions" class="actions" hidden><button type="button" data-action="install" data-mode="original" data-write="true" disabled>写入所选语言</button><button type="button" data-action="restore" data-mode="original" data-write="true" disabled>恢复原始资源</button></div>
 <div id="third-party-actions" class="actions" hidden><button type="button" data-action="third-party-apply" data-write="true" disabled>应用中文补丁</button><button type="button" data-action="third-party-restore" data-write="true" disabled>恢复原样</button></div>
 <p id="live-stage" class="stage" role="status" aria-atomic="true">正在读取加载状态…</p>
+<p id="coverage" class="muted" hidden></p>
 <p id="status" role="status" aria-live="polite">正在连接插件…</p>
 <button id="retry-connection" type="button" hidden>重新连接</button></form>
 <details>

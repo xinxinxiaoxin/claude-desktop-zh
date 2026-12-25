@@ -4,9 +4,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { readAsar } from '../lib/asar.mjs';
-import { inspect } from '../lib/install.mjs';
+import { inspect, refreshRuntimeCatalogs } from '../lib/install.mjs';
 import { discoverInstall } from '../lib/discover.mjs';
-import { saveCatalog } from '../lib/catalogs.mjs';
+import { saveCatalog, runtimeCatalogFile } from '../lib/catalogs.mjs';
 import { runtimeSpec } from '../scripts/build-runtime-localization.mjs';
 
 function buildAsar(entries) {
@@ -32,7 +32,7 @@ function buildAsar(entries) {
   return Buffer.concat([prefix, json, Buffer.alloc(padding), ...data]);
 }
 
-function fixture() {
+function fixture(packedDefaults = false) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-zh-asar-'));
   const app = path.join(root, 'package', 'app');
   const resources = path.join(app, 'resources');
@@ -47,8 +47,10 @@ function fixture() {
   const selector = '{"en-US":{name:"English (United States)",localName:"English (United States)"},"pt-BR":{name:"Portuguese (Brazil)",localName:"Português (Brasil)"},"id-ID":{name:"Indonesian",localName:"Bahasa Indonesia"}}';
   fs.writeFileSync(path.join(resources, 'ion-dist.asar'), buildAsar([
     ['assets/v1/shared-99-test.js', runtime],
-    ['assets/v1/selector-test.js', selector],
-    ['i18n/en-US.json', JSON.stringify(english)],
+    ...(packedDefaults ? [] : [['assets/v1/selector-test.js', selector]]),
+    packedDefaults
+      ? ['i18n/fr-FR.json', JSON.stringify({ ...english, 'key-0': 'Bonjour {name}', extra: 'Manquant' })]
+      : ['i18n/en-US.json', JSON.stringify(english)],
     ['i18n/dynamic/en-US.json', JSON.stringify(dynamicEnglish)]
   ]));
   const catalogs = path.join(root, 'catalogs');
@@ -89,4 +91,62 @@ test('exports a runtime spec from a packed frontend and current catalogs', () =>
   assert.equal(Object.keys(spec.base).length, 1000);
   assert.equal(Object.keys(spec.dynamic).length, 12);
   assert.notEqual(root, '');
+});
+
+test('packed defaults use only reference keys and parameters, never foreign fallback strings', t => {
+  const { root, app, catalogs } = fixture(true);
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const spec = runtimeSpec(app, catalogs, 'zh-Hans');
+  assert.equal(spec.base['key-1'], '中文 1');
+  assert.equal(spec.base['key-0'], undefined);
+  assert.equal(spec.base.extra, undefined);
+  assert.equal(spec.coverage.base.matched, 999);
+  assert.equal(spec.coverage.base.total, 1001);
+  assert.equal(spec.coverage.base.placeholderMismatches, 1);
+});
+
+test('refresh accepts only compatible data and a failed refresh keeps the previous runtime catalog', async t => {
+  const { root, app } = fixture(true);
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const cache = path.join(root, 'empty');
+  const messages = Object.fromEntries(Array.from({ length: 1000 }, (_, i) => ['key-' + i, '新译文 ' + i]));
+  let valid = true;
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.equal(options.redirect, 'error');
+    assert.match(url, /^https:\/\/raw\.githubusercontent\.com\/javaht\/claude-desktop-zh-cn\/main\/resources\/(frontend|dynamic)-zh-CN\.json$/);
+    return Response.json(url.includes('dynamic-') ? { 'dynamic-0': '动态' } : valid ? messages : { a: '无效' });
+  });
+  assert.throws(() => runtimeSpec(app, cache, 'zh-Hans'), /Minimum base coverage is 90%/);
+  await refreshRuntimeCatalogs(app, cache, 'zh-Hans');
+  valid = false;
+  await assert.rejects(refreshRuntimeCatalogs(app, cache, 'zh-Hans'), /Minimum base coverage is 90%/);
+  assert.equal(runtimeSpec(app, cache, 'zh-Hans').base['key-1'], '新译文 1');
+  const file = runtimeCatalogFile(cache, 'zh-Hans');
+  const saved = JSON.parse(fs.readFileSync(file));
+  saved.base['key-1'] = '意外改动';
+  fs.writeFileSync(file, JSON.stringify(saved));
+  assert.throws(() => runtimeSpec(app, cache, 'zh-Hans'), /Runtime catalog hash mismatch/);
+});
+
+test('a 90% base refresh works without dynamic downloads and preserves earlier dynamic translations', async t => {
+  const { root, app } = fixture();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const cache = path.join(root, 'empty');
+  const base = Object.fromEntries(Array.from({ length: 900 }, (_, i) => ['key-' + i, '中文 ' + i]));
+  let available = false;
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (!url.includes('dynamic-')) return Response.json(base);
+    if (!available) throw new Error('Offline');
+    return Response.json({ 'dynamic-0': '动态译文' });
+  });
+  await refreshRuntimeCatalogs(app, cache, 'zh-Hans');
+  const spec = runtimeSpec(app, cache, 'zh-Hans');
+  assert.equal(spec.coverage.base.coverage, 0.9);
+  assert.equal(spec.coverage.dynamic.matched, 0);
+  assert.equal(spec.dynamic['dynamic-0'], 'Dynamic 0');
+  available = true;
+  await refreshRuntimeCatalogs(app, cache, 'zh-Hans');
+  available = false;
+  await refreshRuntimeCatalogs(app, cache, 'zh-Hans');
+  assert.equal(runtimeSpec(app, cache, 'zh-Hans').dynamic['dynamic-0'], '动态译文');
 });

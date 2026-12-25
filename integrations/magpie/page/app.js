@@ -276,6 +276,13 @@
       setText(resourceStatus, info);
       setText(patchStatus, patchLabel());
       setText(runtimeStatus, runtimeLabel());
+      const coverage = el('coverage'), base = runtime?.coverage?.base, dynamic = runtime?.coverage?.dynamic;
+      coverage.hidden = !runtimeMethod || !base?.total;
+      if (!coverage.hidden) {
+        setText(coverage, '基础词库匹配 ' + (100 * base.matched / base.total).toFixed(2) + '%（' +
+          base.matched + '/' + base.total + '），动态词库 ' + dynamic.matched + '/' + dynamic.total +
+          '。基础词库达到 90% 即加载，其余沿用原文。');
+      }
       setText(stage, reconnecting ? '插件宿主已断开' : stale ? '页面设置已过期，请重新打开插件页。' :
         operation ? (phases[phase] || operation) : builtIn ? patchLabel() : inplace ? transactionLabel() : runtimeLabel());
       refresh.disabled = locked || !!checking;
