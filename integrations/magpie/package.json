@@ -1,6 +1,6 @@
 {
   "name": "magpie-claude-zh-xinxin",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "private": true,
   "description": "Claude Desktop 第三方模式启动时自动汉化，显示词库匹配率，资源不足时自动更新简繁体词库。",
   "license": "(MIT AND CC-BY-NC-SA-4.0)",

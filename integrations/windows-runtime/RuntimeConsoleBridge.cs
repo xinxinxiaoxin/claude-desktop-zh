@@ -81,13 +81,20 @@ public static class RuntimeConsoleBridge {
     static uint Pid(IntPtr handle) { uint pid; GetWindowThreadProcessId(handle, out pid); return pid; }
     static string Title(IntPtr handle) { var text=new StringBuilder(2048); GetWindowText(handle,text,text.Capacity); return text.ToString(); }
     static string ClassName(IntPtr handle) { var text=new StringBuilder(256); GetClassName(handle,text,text.Capacity); return text.ToString(); }
-    public static long[] WindowHandles(int pid) {
-        var result=new List<long>();
+    static HashSet<IntPtr> ProcessWindows(int pid) {
+        var windows=new HashSet<IntPtr>();
         EnumWindows(delegate(IntPtr h,IntPtr unused) {
-            if(Pid(h)==pid && ClassName(h)=="Chrome_WidgetWin_1" &&
-                !Regex.IsMatch(Title(h),@"^(?:DevTools|Developer Tools) - ",RegexOptions.IgnoreCase)) result.Add(h.ToInt64());
+            if(Pid(h)==pid)windows.Add(h);
             return true;
         },IntPtr.Zero);
+        return windows;
+    }
+    public static long[] WindowHandles(int pid) {
+        var result=new List<long>();
+        foreach(var h in ProcessWindows(pid)) {
+            if(ClassName(h)=="Chrome_WidgetWin_1" &&
+                !Regex.IsMatch(Title(h),@"^(?:DevTools|Developer Tools) - ",RegexOptions.IgnoreCase)) result.Add(h.ToInt64());
+        }
         return result.ToArray();
     }
     static bool SetupRoute(Uri uri) { return uri.AbsolutePath.TrimEnd('/')=="/setup-desktop-3p"; }
@@ -177,10 +184,11 @@ public static class RuntimeConsoleBridge {
     }
     static void CloseOwnedTools(Process process,string exe,long started,IntPtr handle,string property) {
         // Enter can replace the editor. Inspect the current input, never the
-        // pre-submit UIA node. Leave user windows and unfinished input alone.
+        // pre-submit UIA node. WM_CLOSE targets the marked HWND directly, so
+        // the user can switch apps after submitting the catalog.
         for(int attempt=0;attempt<6;attempt++) {
             if(attempt>0)Thread.Sleep(100);
-            if(!Identity(process,exe,started) || Pid(GetForegroundWindow())!=process.Id)return;
+            if(!Identity(process,exe,started))return;
             IntPtr owner=GetProp(handle,property);
             if(!OwnedTools(owner,watchWindow,(int)Pid(owner),process.Id) || !IsWindowVisible(handle)
                 || !MatchingTools(Title(handle),(int)Pid(handle),process.Id))return;
@@ -190,7 +198,7 @@ public static class RuntimeConsoleBridge {
                 object pattern;
                 if(prompt==null || !prompt.TryGetCurrentPattern(ValuePattern.Pattern,out pattern))continue;
                 if(prompt.Current.ProcessId!=process.Id || !EmptyPrompt(((ValuePattern)pattern).Current.Value))return;
-                if(GetProp(handle,property)==owner && Pid(GetForegroundWindow())==process.Id
+                if(GetProp(handle,property)==owner && Pid(owner)==process.Id && Identity(process,exe,started)
                     && MatchingTools(Title(handle),(int)Pid(handle),process.Id))
                     PostMessage(handle,0x10,IntPtr.Zero,IntPtr.Zero);
                 return;
@@ -230,15 +238,25 @@ public static class RuntimeConsoleBridge {
     public static bool MayWrite(bool sameProcess, bool sameFocus, bool editable, string name, string existing,string template=null,string marker=null) {
         return sameProcess && sameFocus && editable && ConsolePrompt(name) && (EmptyPrompt(existing) || OwnPendingPayload(existing,template,marker));
     }
-    static List<IntPtr> Tools(int pid) {
+    static List<IntPtr> Tools(int pid,HashSet<IntPtr> beforeOpen=null) {
         var windows=new List<IntPtr>();
-        EnumWindows(delegate(IntPtr h,IntPtr unused) {
-            if(IsWindowVisible(h) && MatchingTools(Title(h),(int)Pid(h),pid)) {
-                var owner=GetWindow(h,4); // GW_OWNER. Detached Electron tools may be unowned.
-                if(watchWindow==IntPtr.Zero || owner==IntPtr.Zero || owner==watchWindow) windows.Add(h);
-            }
-            return true;
-        },IntPtr.Zero);
+        foreach(var h in ProcessWindows(pid)) {
+            if(!IsWindowVisible(h) || !DevToolsTarget(Title(h),(int)Pid(h),pid))continue;
+            var owner=GetWindow(h,4); // GW_OWNER. Detached Electron tools may be unowned.
+            if(watchWindow==IntPtr.Zero || owner==IntPtr.Zero || owner==watchWindow)windows.Add(h);
+        }
+        // Claude can navigate from the launch page to a conversation while
+        // DevTools opens. Re-read the watched document, never trust a new title
+        // alone or broaden the path match for injection and cleanup.
+        if(beforeOpen!=null && watchKind=="main" && Pid(watchWindow)==pid &&
+            windows.Exists(h=>!beforeOpen.Contains(h) && !MatchingTools(Title(h),(int)Pid(h),pid))) {
+            try {
+                var current=DocumentUri(watchWindow,pid);
+                if(current!=null && !SetupRoute(current))watchDocument=current;
+            } catch(ElementNotAvailableException) { /* Retry during the renderer transition. */ }
+            catch(InvalidOperationException) { /* The next poll will recheck the document. */ }
+        }
+        windows.RemoveAll(h=>!MatchingTools(Title(h),(int)Pid(h),pid));
         return windows;
     }
     public static bool FileNameField(string name,string id,string parentId) {
@@ -667,29 +685,42 @@ public static class RuntimeConsoleBridge {
         if(existing.Count>1)return "AmbiguousDevTools";
         if(watchWindow!=IntPtr.Zero && foreground!=watchWindow && !existing.Contains(foreground))return "FocusChanged";
         bool opened=existing.Count==0;
+        HashSet<IntPtr> beforeOpen=null;
         devToolsOpenMethod=opened?"Shortcut":"ExistingWindow";
         if(opened) {
             if(Regex.IsMatch(Title(foreground),@"^(?:DevTools|Developer Tools) - ",RegexOptions.IgnoreCase))return "WrongDevToolsOrigin";
             if(GetForegroundWindow()!=foreground || !Identity(process,exe,started))return "FocusChanged";
             string focusFailure=FocusFrontend(process,exe,started,foreground,timeout);
             if(focusFailure!=null)return focusFailure;
+            // Include hidden and untitled HWNDs so that a pre-existing window
+            // becoming visible can never be mistaken for one we just opened.
+            beforeOpen=ProcessWindows(pid);
             if(GetForegroundWindow()!=foreground || !Identity(process,exe,started))return "FocusChanged";
             Keys(new ushort[]{0x11,0x12,0x49});
         }
         var clock=Stopwatch.StartNew();
         List<IntPtr> tools=existing;
         bool menuAttempted=false;
+        Stopwatch focusChange=null;
         while(tools.Count==0 && clock.ElapsedMilliseconds<timeout) {
-            Thread.Sleep(150); if(!Identity(process,exe,started))return "ApplicationExited";
-            if(Pid(GetForegroundWindow())!=pid)return "FocusChanged";
-            tools=Tools(pid);
-            if(tools.Count==0 && !menuAttempted && clock.ElapsedMilliseconds>=3000) {
+            Thread.Sleep(150);
+            if(!Identity(process,exe,started))return "ApplicationExited";
+            tools=Tools(pid,beforeOpen);
+            if(tools.Count>0)break;
+            // The new window can take focus before Electron publishes its URL.
+            // Observe it without sending more input, even if the user switched away.
+            if(GetForegroundWindow()!=foreground || focusChange!=null) {
+                if(focusChange==null)focusChange=Stopwatch.StartNew();
+                if(focusChange.ElapsedMilliseconds>=3000)return "FocusChanged";
+                continue;
+            }
+            if(!menuAttempted && clock.ElapsedMilliseconds>=3000) {
                 menuAttempted=true; devToolsOpenMethod="Menu";
                 for(int stage=0;stage<3;stage++) {
                     string failure=OpenDevToolsMenuStage(process,exe,started,foreground,stage);
+                    if(failure=="FocusChanged") { focusChange=Stopwatch.StartNew(); break; }
                     if(failure!=null)return failure;
                 }
-                tools=Tools(pid);
             }
         }
         if(tools.Count!=1)return tools.Count==0?"DevToolsNotAvailable":"AmbiguousDevTools";
@@ -697,7 +728,9 @@ public static class RuntimeConsoleBridge {
         // Both watch and ApplyOnce retries can reuse a window opened by this
         // manifest. Windows drops the property when the native window is destroyed.
         string property="ClaudeZhTools."+manifestMarker;
-        if(opened)SetProp(handle,property,watchWindow!=IntPtr.Zero?watchWindow:foreground);
+        if(opened && !beforeOpen.Contains(handle) && Identity(process,exe,started) &&
+            MatchingTools(Title(handle),(int)Pid(handle),pid))
+            SetProp(handle,property,watchWindow!=IntPtr.Zero?watchWindow:foreground);
         // An existing undocked DevTools window can be behind Claude. UIA SetFocus
         // alone does not activate its top-level window. Switch only within the
         // already-foreground verified Claude process, never from another app.
@@ -782,13 +815,12 @@ public static class RuntimeConsoleBridge {
         if(!MatchingTools(Title(handle),(int)Pid(handle),pid) || GetForegroundWindow()!=handle)return "FocusChangedBeforeExecute";
         value.SetValue(script);
         var valueClock=Stopwatch.StartNew();
-        bool verified=false;
+        bool verified=false, retriedEmptyEditor=false;
         while(valueClock.ElapsedMilliseconds<5000) {
             focusStage="ValueReadback"; foregroundIsDevTools=GetForegroundWindow()==handle;
             if(!Identity(process,exe,started) || !foregroundIsDevTools)return "FocusChangedBeforeExecute";
             // Chromium can replace its editor accessibility node after SetValue.
-            // Resolve the unique current prompt without writing or moving focus;
-            // require both exact payload readback and focus on that current node.
+            // Require exact payload readback and focus on the current node.
             try {
                 AutomationElement current;
                 if(!UniquePrompt(root,out current))return "AmbiguousConsolePrompt";
@@ -801,11 +833,23 @@ public static class RuntimeConsoleBridge {
                     if(!observed.Current.IsReadOnly && EditorMatches(written,script) && promptHasFocus) {
                         prompt=current; verified=true; break;
                     }
+                    // On first paint Chromium can replace the editor with an empty
+                    // one. Refill it once, before any Enter, never over user text.
+                    if(!retriedEmptyEditor && valueClock.ElapsedMilliseconds>=750 && EmptyPrompt(written)
+                        && promptHasFocus && !observed.Current.IsReadOnly && GetForegroundWindow()==handle
+                        && MatchingTools(Title(handle),(int)Pid(handle),pid) && Identity(process,exe,started)
+                        && Same(current,AutomationElement.FocusedElement) && EmptyPrompt(observed.Current.Value)) {
+                        retriedEmptyEditor=true;
+                        observed.SetValue(script);
+                    }
                 }
             } catch(ElementNotAvailableException) { /* Wait for the replacement node. */ }
             Thread.Sleep(100);
         }
-        if(!verified)return "ConsoleValueNotVerified";
+        if(!verified) {
+            CloseOwnedTools(process,exe,started,handle,property);
+            return "ConsoleValueNotVerified";
+        }
         // Address Enter only to the verified DevTools HWND, never the foreground chat.
         if(!MatchingTools(Title(handle),(int)Pid(handle),pid) || (watchWindow!=IntPtr.Zero &&
             WindowKind(watchWindow.ToInt64(),pid,process.MainWindowHandle.ToInt64())!=watchKind))return "DevToolsIdentityChanged";
@@ -827,6 +871,12 @@ public static class RuntimeConsoleBridge {
         }
         clock.Restart();
         focusStage="ReadingAcknowledgement";
+        // An ApplyOnce retry can start with DevTools in front. The receipt
+        // belongs to the original Claude document, even with a busy console.
+        var receiptWindow=watchWindow!=IntPtr.Zero?watchWindow:foreground;
+        var toolOwner=GetProp(handle,property);
+        if(watchWindow==IntPtr.Zero && OwnedTools(toolOwner,watchWindow,(int)Pid(toolOwner),pid))
+            receiptWindow=toolOwner;
         while(clock.ElapsedMilliseconds<timeout) {
             if(!Identity(process,exe,started))return "ApplicationExited";
             bool acknowledged=false;
@@ -834,7 +884,6 @@ public static class RuntimeConsoleBridge {
             try {
                 // The localized main window exposes the same per-attempt receipt as
                 // the console. Read it from the original window without moving focus.
-                var receiptWindow=watchWindow!=IntPtr.Zero?watchWindow:foreground;
                 if(IsWindowVisible(receiptWindow) && Pid(receiptWindow)==pid) {
                     var mainRoot=AutomationElement.FromHandle(receiptWindow);
                     acknowledged=mainRoot.FindFirst(TreeScope.Descendants,
@@ -856,6 +905,7 @@ public static class RuntimeConsoleBridge {
             }
             Thread.Sleep(200);
         }
+        CloseOwnedTools(process,exe,started,handle,property);
         return "ApplicationNotAcknowledged";
     }
     static int checks;
