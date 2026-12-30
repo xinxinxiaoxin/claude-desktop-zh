@@ -2,6 +2,7 @@ param(
   [Parameter(Mandatory=$true)][string]$Manifest,
   [switch]$ApplyOnce,
   [switch]$Watch,
+  [switch]$Hosted,
   [switch]$ActivateClaude,
   [ValidateRange(10,1800)][int]$WatchSeconds=300,
   [string]$BuildDirectory,
@@ -21,6 +22,7 @@ param(
 )
 $ErrorActionPreference='Stop'
 if ($ApplyOnce -and $Watch) { throw 'Choose ApplyOnce or Watch.' }
+if ($Hosted -and (!$Watch -or !$ParentProcessId)) { throw 'Hosted mode requires an owner-bound watcher.' }
 if ($ActivateClaude -and !($ApplyOnce -or $Watch)) { throw 'ActivateClaude requires ApplyOnce or Watch.' }
 if ($SkipClaudeStartedThrough -and (!$Watch -or !$ParentProcessId)) { throw 'Preference changes require a parent-bound watcher.' }
 if (($PreferenceFile -or $PreferenceHash) -and (!$Watch -or !$ParentProcessId -or !$PreferenceFile -or $PreferenceHash -notmatch '^(missing|[a-f0-9]{64})$')) { throw 'Invalid preference binding.' }
@@ -28,7 +30,7 @@ if (($SetupProfileDirectory -or $SetupStateDirectory -or $SetupNodeExecutable -o
 if (($ParentProcessId -or $ParentExecutable -or $RegistryFile -or $RegistrySha256) -and (!$Watch -or !$ParentProcessId -or !$ParentExecutable -or !$RegistryFile -or $RegistrySha256 -notmatch '^[a-f0-9]{64}$' -or $ParentStartedBefore -eq [datetime]::MinValue)) { throw 'Parent-bound watch requires a complete owner and registry identity.' }
 $repo=Split-Path -Parent $PSScriptRoot
 $manifestPath=(Resolve-Path -LiteralPath $Manifest).Path
-$bundle=Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+$bundle=Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
 if ($bundle.version -notin @(1,2) -or $bundle.locale -notin @('zh-Hans','zh-Hant') -or $bundle.payloadSha256 -notmatch '^[a-f0-9]{64}$' -or $bundle.successMarker -notmatch '^CLAUDE_ZH_APPLIED_[a-f0-9]{32}$') { throw 'Unsupported runtime bundle.' }
 function Get-RuntimeHash([string]$File) {
   $stream=[IO.File]::OpenRead($File); $hasher=[Security.Cryptography.SHA256]::Create()
@@ -89,7 +91,8 @@ try {
     '/reference:'+$found[0]
   }
   $native=Join-Path $buildRun 'RuntimeConsoleBridge.exe'
-  & $compiler /nologo /target:exe /platform:x64 /codepage:65001 ('/out:'+$native) @references $source
+  $supervisor=Join-Path $repo 'integrations/windows-runtime/RuntimeWatcher.cs'
+  & $compiler /nologo /target:exe /platform:x64 /codepage:65001 /reference:System.Web.Extensions.dll ('/out:'+$native) @references $source $supervisor
   if ($LASTEXITCODE -ne 0) { throw 'Runtime console adapter compilation failed.' }
   $selfTest=(& $native --self-test $PID | ConvertFrom-Json)
   if ($LASTEXITCODE -ne 0 -or $selfTest.state -ne 'SelfTestPassed') { throw 'Runtime adapter self-test failed.' }
@@ -116,79 +119,11 @@ try {
       if ($script:setupIcon) { $script:setupIcon.Dispose(); $script:setupIcon=$null }
     }
   }
-  function Test-WatchTarget([int]$watchPid,[long]$watchStart) {
-    try { return (Get-Process -Id $watchPid -ErrorAction Stop).StartTime.ToUniversalTime().Ticks -eq $watchStart }
-    catch { return $false }
-  }
-  function Invoke-NativeAdapter([string]$exe,[string[]]$arguments,[int]$timeoutMs,[int]$watchPid=0,[long]$watchStart=0) {
-    $psi=New-Object System.Diagnostics.ProcessStartInfo
-    $psi.FileName=$exe
-    $psi.Arguments=($arguments | ForEach-Object { if ($_ -match '[ "]' -or $_ -eq '') { '"'+$_+'"' } else { $_ } }) -join ' '
-    $psi.UseShellExecute=$false
-    $psi.CreateNoWindow=$true
-    $psi.RedirectStandardOutput=$true
-    $psi.RedirectStandardError=$true
-    $proc=[System.Diagnostics.Process]::Start($psi)
-    try {
-      $outTask=$proc.StandardOutput.ReadToEndAsync()
-      $errTask=$proc.StandardError.ReadToEndAsync()
-      $clock=[System.Diagnostics.Stopwatch]::StartNew()
-      $cancelled=$null
-      while (!$proc.HasExited) {
-        if ($Watch -and ((Test-Path -LiteralPath $report.stopFile) -or !(Test-Owner))) { $cancelled='OwnerChanged'; break }
-        if ($watchPid -and !(Test-WatchTarget $watchPid $watchStart)) { $cancelled='ApplicationExited'; break }
-        $remaining=$timeoutMs-$clock.ElapsedMilliseconds
-        if ($remaining -le 0) { $cancelled='AdapterTimeout'; break }
-        if ($proc.WaitForExit([int][Math]::Min($remaining,250))) { break }
-      }
-      if ($cancelled) {
-        try { $proc.Kill() } catch { }
-        $exited=$proc.WaitForExit(5000)
-        $submitted=!$exited -or !$errTask.Wait(1000) -or $errTask.Result.Contains('CLAUDE_ZH_SUBMITTING')
-        return [pscustomobject]@{ state=$cancelled; errorKind=$cancelled; applicationPid=$watchPid; applicationStartTicks=$watchStart; scriptSubmitted=$submitted }
-      }
-      if (!$outTask.Wait(1000)) { return [pscustomobject]@{ state='AdapterError'; errorKind='AdapterOutputIncomplete'; applicationPid=$watchPid; applicationStartTicks=$watchStart } }
-      $raw=$outTask.Result
-      if ([string]::IsNullOrWhiteSpace($raw)) { return [pscustomobject]@{ state='AdapterError'; errorKind='EmptyAdapterOutput'; applicationPid=$watchPid; applicationStartTicks=$watchStart } }
-      try { return ($raw | ConvertFrom-Json) } catch { return [pscustomobject]@{ state='AdapterError'; errorKind='InvalidAdapterOutput'; applicationPid=$watchPid; applicationStartTicks=$watchStart } }
-    } finally {
-      $proc.Dispose()
-    }
-  }
-  function Get-WatchWindowKind([long]$window,$candidate) {
-    $arguments=@('--classify-window',$bundle.sourceExecutable,$candidate.pid.ToString(),$candidate.ticks.ToString(),$window.ToString(),$candidate.main.ToString())
-    $result=Invoke-NativeAdapter $native $arguments 5000 $candidate.pid $candidate.ticks
-    if ($result.state -eq 'WindowClassified') { return $result.kind }
-  }
-  function Invoke-Adapter([int]$watchPid=0,[long]$watchStart=0,[long]$window=0,[string]$kind) {
-    $adapterArgs=@($bundle.sourceExecutable,$bundle.payload,$bundle.payloadSha256,$bundle.successMarker,'25000')
-    if ($bundle.version -eq 2) { $adapterArgs+=@($bundle.catalogFile,$bundle.catalogSha256) }
-    if ($ParentProcessId) { $adapterArgs+=@('--parent',$ParentProcessId.ToString(),$parentStartedTicks.ToString(),$ParentExecutable,'--registry',$RegistryFile,$RegistrySha256) }
-    if ($watchPid) { $adapterArgs+=@('--watch-target',$watchPid.ToString(),$watchStart.ToString()) }
-    if ($window) { $adapterArgs+=@('--watch-window',$window.ToString(),$kind) }
-    if ($ActivateClaude) { $adapterArgs+=@('--activate-claude') }
-    # Frontend focus, DevTools discovery and acknowledgement have independent
-    # 25-second budgets. Allow time for the catalog picker and readback too.
-    $result=Invoke-NativeAdapter $native $adapterArgs 120000 $watchPid $watchStart
-    $event=@{ time=(Get-Date).ToString('o'); state=$result.state; applicationPid=$result.applicationPid; applicationStartTicks=$result.applicationStartTicks }
-    if ($window) { $event.windowHandle=$window.ToString(); $event.windowKind=$kind }
-    foreach ($count in @('uiNodes','tabItems','editInputs','consoleLabels','promptValueLength','writtenValueLength','filenameCandidates','openCandidates','observedForegroundPid','promptProcessId','focusedProcessId','pickerForegroundPid','pickerOwnerPid','pickerZeroForegroundSamples','pickerIdentityBits','pickerVisibilityWaits')) {
-      if ($null -ne $result.$count) { $event[$count]=[int]$result.$count }
-    }
-    foreach ($field in @('promptReadOnly','promptValueShape','resumedOwnPayload','catalogDialogState','focusStage','foregroundIsDevTools','promptHasFocus','activationRequested','foregroundKind','focusedNameIsPrompt','pickerWindowClass','pickerForegroundKind','scriptSubmitted','errorKind','devToolsOpenMethod')) {
-      if ($null -ne $result.$field) { $event[$field]=$result.$field }
-    }
-    $report.events+=@($event)
-    Save-Report
-    return $result
-  }
+  $setupReady=$true
   if ($ApplyOnce) {
     $report.mode='ApplyOnce'
-    $result=Invoke-Adapter
-    Write-Output ($result | ConvertTo-Json -Compress)
   } elseif ($Watch) {
     $report.mode='Watch'
-    $setupReady=$true
     if ($SetupProfileDirectory) {
       $setupDeadline=if ($ParentProcessId) {[datetime]::MaxValue} else {(Get-Date).AddSeconds($WatchSeconds)}
       $ownerFile=Join-Path $buildRun 'setup-owner.json'
@@ -228,68 +163,32 @@ try {
       }
       $setupReady=$setup.state -eq 'RuntimeSetupReady'
     }
-    $seen=[Collections.Generic.HashSet[string]]::new()
-    $timedOut=[Collections.Generic.HashSet[string]]::new()
-    $observedProcess=$null
-    [void][Reflection.Assembly]::LoadFrom($native)
-    $before=0
-    if ($ParentProcessId) {
-      $before=(Get-Item -LiteralPath $RegistryFile).LastWriteTimeUtc.Ticks
-    }
     if ($SkipClaudeStartedThrough -gt 0) { $report.skipClaudeStartedThrough=$SkipClaudeStartedThrough.ToString() }
-    $deadline=if ($ParentProcessId) {[datetime]::MaxValue} else {(Get-Date).AddSeconds($WatchSeconds)}
-    Save-Report
-    if ($setupReady -and (Test-Owner) -and !(Test-Path -LiteralPath $report.stopFile)) { Write-Output ('Watching original Claude'+$(if ($ParentProcessId) {' while plugin host and options are current.'} else {' for '+$WatchSeconds+' seconds.'})+' Stop file: '+$report.stopFile) }
-    while ($setupReady -and (Get-Date) -lt $deadline -and !(Test-Path -LiteralPath $report.stopFile) -and (Test-Owner)) {
-      Clear-SetupNotice
-      $candidates=@(Get-Process -Name Claude -ErrorAction SilentlyContinue | ForEach-Object {
-        try {
-          if ($_.Path -ne $bundle.sourceExecutable) { return }
-          $ticks=$_.StartTime.ToUniversalTime().Ticks
-          if ($_.MainWindowHandle -ne 0) {
-            @{ pid=$_.Id; ticks=$ticks; main=$_.MainWindowHandle.ToInt64(); fresh=($ticks -ge $before -and $ticks -gt $SkipClaudeStartedThrough) }
-          }
-        } catch { }
-      })
-      if ($candidates.Count -eq 1) {
-        $candidate=$candidates[0]
-        $processKey="$($candidate.pid):$($candidate.ticks)"
-        $baseline=!$candidate.fresh -and $observedProcess -ne $processKey
-        $observedProcess=$processKey
-        $present=[Collections.Generic.HashSet[string]]::new()
-        foreach ($window in [RuntimeConsoleBridge]::WindowHandles($candidate.pid)) {
-          $key="$($candidate.pid):$($candidate.ticks):$window"
-          [void]$present.Add($key)
-          # A replacement watcher leaves existing windows alone. A setup window
-          # opened later belongs to the new preference even in the same process.
-          if ($baseline -or [RuntimeConsoleBridge]::WasApplied($window)) { [void]$seen.Add($key); continue }
-          if ($seen.Contains($key)) { continue }
-          if (!(Test-WatchTarget $candidate.pid $candidate.ticks)) { break }
-          $kind=Get-WatchWindowKind $window $candidate
-          if (!$candidate.fresh -and $kind -eq 'main') { [void]$seen.Add($key); continue }
-          if (!$kind -or ![RuntimeConsoleBridge]::MaySchedule($window,$candidate.pid,$kind,[bool]$ActivateClaude)) { continue }
-          if ((Test-Path -LiteralPath $report.stopFile) -or !(Test-Owner)) { break }
-          Write-Output (@{state='LoadingLanguage';applicationPid=$candidate.pid;windowKind=$kind} | ConvertTo-Json -Compress)
-          $result=Invoke-Adapter $candidate.pid $candidate.ticks $window $kind
-          if ($result.state -eq 'AdapterTimeout' -and !$result.scriptSubmitted -and $timedOut.Add($key)) {
-            Write-Output ($result | ConvertTo-Json -Compress)
-            continue
-          }
-          if ($result.scriptSubmitted -or $result.state -notin @('DeferredNoForegroundClaude','FocusChanged','FocusChangedBeforeExecute','ForegroundActivationDenied','DevToolsNotForeground','ApplicationExited','WindowNotReady','FrontendFocusNotVerified','ConsoleFocusNotVerified','ApplicationIdentityChanged','ExistingFileDialog')) {
-            [void]$seen.Add($key)
-            Write-Output ($result | ConvertTo-Json -Compress)
-          } else {
-            Write-Output (@{state='WaitingForClaude';applicationPid=$candidate.pid} | ConvertTo-Json -Compress)
-          }
-        }
-        $seen.IntersectWith($present)
-        $timedOut.IntersectWith($present)
-      }
-      Start-Sleep -Seconds 2
-    }
   }
-  $report.finishedAt=(Get-Date).ToString('o')
-  Save-Report
+  if (($Watch -or $ApplyOnce) -and $setupReady -and (Test-Owner)) {
+    $adapter=@($bundle.sourceExecutable,$bundle.payload,$bundle.payloadSha256,$bundle.successMarker,'25000')
+    if ($bundle.version -eq 2) { $adapter+=@($bundle.catalogFile,$bundle.catalogSha256) }
+    $settings=@{
+      adapter=$adapter; watch=[bool]$Watch; activate=[bool]$ActivateClaude; seconds=$WatchSeconds
+      mutex=('Local\Claude3pZhRuntime-'+$name); skipThrough=$SkipClaudeStartedThrough
+      parentId=$ParentProcessId; parentTicks=$parentStartedTicks; parentExe=$ParentExecutable
+      registry=$RegistryFile; registryHash=$RegistrySha256; preference=$PreferenceFile; preferenceHash=$PreferenceHash
+    } | ConvertTo-Json -Compress
+    $encoded=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($settings))
+    Save-Report
+    if ($owned) { $mutex.ReleaseMutex(); $owned=$false }
+    if ($Hosted) {
+      # The host starts the compiled supervisor directly, so PowerShell can exit.
+      Write-Output (@{state='WatchPrepared';build=[IO.Path]::GetFileName($buildRun);settings=$encoded} | ConvertTo-Json -Compress)
+      while ($script:setupIcon -and (Test-Owner)) { Start-Sleep -Milliseconds 500; Clear-SetupNotice }
+      return
+    }
+    & $native --supervise $encoded
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+  } else {
+    $report.finishedAt=(Get-Date).ToString('o')
+    Save-Report
+  }
   @{report=$reportFile;native=$native;mode=$report.mode;selfTestPassed=$true;uiAttempted=($ApplyOnce -or $Watch)} | ConvertTo-Json -Compress
 } finally {
   if ($script:setupIcon) { $script:setupIcon.Dispose() }

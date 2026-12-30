@@ -109,6 +109,11 @@ test('maintenance reports runtime readiness independently of protected resources
     const base = `http://127.0.0.1:${address.port}`;
     const token = new URLSearchParams(new URL(workbench.url()).hash.slice(1)).get('token');
     assert.equal((await fetch(base + '/api/maintenance')).status, 401);
+    const initial = await fetch(base + '/api/state?view=settings', { headers: { authorization: 'Bearer ' + token } });
+    const state = await initial.json();
+    assert.equal(state.runtime.lastResult, 'Applied');
+    assert.equal(state.hasOriginalTransaction, false);
+    assert.deepEqual(commands, [], 'opening language settings should not scan applications or caches');
     const response = await fetch(base + '/api/maintenance', { headers: { authorization: 'Bearer ' + token } });
     assert.equal(response.status, 200);
     assert.deepEqual(await response.json(), { resources: 'protected', transaction: { status: 'not-installed' },
@@ -307,7 +312,7 @@ test('page uses fragment authentication and selected locale without editing JSON
       assert(scrubbed);
       calls.push({ url, init });
       assert.equal(init.headers.authorization, 'Bearer ' + token);
-      return { ok: true, json: async () => url === '/api/state' ? { paths: { locale: 'zh-Hant', mode: 'copy', root: 'managed', allowWrites: true }, preferences: { locale: 'zh-Hant', runtimeAutoLoad: true }, canSave: true } : url === '/api/run' ? { id: 'job', state: 'running' } : { state: 'done', result: { ok: true } } };
+      return { ok: true, json: async () => url === '/api/state?view=settings' ? { paths: { locale: 'zh-Hant', mode: 'copy', root: 'managed', allowWrites: true }, preferences: { locale: 'zh-Hant', runtimeAutoLoad: true }, canSave: true } : url === '/api/run' ? { id: 'job', state: 'running' } : { state: 'done', result: { ok: true } } };
     }
   };
   await vm.runInNewContext(fs.readFileSync(new URL('../integrations/magpie/page/app.js', import.meta.url), 'utf8'), context);

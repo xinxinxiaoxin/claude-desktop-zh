@@ -1,3 +1,6 @@
 * text=auto
 *.sh text eol=lf
 *.mjs text eol=lf
+*.br binary
+docs/images/* export-ignore
+test export-ignore

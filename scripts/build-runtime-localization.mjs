@@ -88,7 +88,7 @@ export function runtimeSpec(source, catalogDirectory, locale) {
   const catalogs = prepared.catalogs[locale];
   return {
     locale, runtimeUrl: '/' + runtime.relative.replaceAll('\\', '/').replace(/^ion-dist\//, ''),
-    runtimeSha256: sha256(Buffer.from(runtime.text)), storeExport,
+    runtimeSha256: sha256(runtime.text), storeExport,
     coverage: prepared.report.coverage[locale],
     base: catalogs.base.messages, dynamic: catalogs.dynamic.messages,
   };
@@ -96,9 +96,10 @@ export function runtimeSpec(source, catalogDirectory, locale) {
 
 export function buildRuntimeLocalization(source, catalogDirectory, locale, output) {
   const spec = runtimeSpec(source, catalogDirectory, locale);
-  const snippet = '/* Manual runtime language experiment; no automatic next-launch installation. */\n' +
-    '(' + activateRuntimeCatalog.toString() + ')(' + JSON.stringify(spec) + ').then(console.info, console.error);\n';
   const specJSON = JSON.stringify(spec);
+  const digest = sha256(specJSON);
+  const snippet = '/* Manual runtime language experiment; no automatic next-launch installation. */\n' +
+    '(' + activateRuntimeCatalog.toString() + ')(' + specJSON + ').then(console.info, console.error);\n';
   const specOutput = output + '.spec.json', pickerOutput = output + '.picker.js';
   // The small console script selects local data through the browser file picker.
   // It never evaluates file contents or needs a network/CSP exception.
@@ -112,11 +113,11 @@ export function buildRuntimeLocalization(source, catalogDirectory, locale, outpu
     });
     const bytes = await file.arrayBuffer();
     const hash = [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))].map(x => x.toString(16).padStart(2, '0')).join('');
-    if (hash !== ${JSON.stringify(sha256(Buffer.from(specJSON)))}) throw new Error('Select the matching generated .spec.json file.');
+    if (hash !== ${JSON.stringify(digest)}) throw new Error('Select the matching generated .spec.json file.');
     return (${activateRuntimeCatalog.toString()})(JSON.parse(new TextDecoder().decode(bytes)));
   })().then(console.info, console.error);\n`;
   const automationOutput = output + '.automation.js', manifestOutput = output + '.automation.json';
-  const { automation, manifest } = pickerManifest(source, locale, output, sha256(Buffer.from(specJSON)));
+  const { automation, manifest } = pickerManifest(source, locale, output, digest);
   const artifacts = [[output, snippet], [specOutput, specJSON], [pickerOutput, picker],
     [automationOutput, automation], [manifestOutput, JSON.stringify(manifest, null, 2)]];
   if (artifacts.some(([file]) => fs.existsSync(file))) throw new Error('Output already exists. Choose a new output filename.');

@@ -1,13 +1,10 @@
 import { createLocalizationSession } from './controller.mjs';
 import { createWorkbench } from './workbench.mjs';
-import { createRuntimeHost } from './runtime-host.mjs';
-import fs from 'node:fs';
+import { createRuntimeHost, registrySnapshot } from './runtime-host.mjs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { sha256 } from '../../lib/common.mjs';
 import { publishSidebar } from './sidebar.mjs';
-import { registrySnapshot } from './runtime-host.mjs';
 import { preferenceStore, validatePreferences } from './preferences.mjs';
 
 const UNIX_EPOCH_TICKS = 621355968000000000n;
@@ -34,7 +31,7 @@ export const ClaudeChinesePlugin = async (_input, options = {}) => {
   const hosted = typeof _input?.directory === 'string' && path.isAbsolute(_input.directory);
   const owner = () => registrySnapshot(_input.directory, options);
   const binding = hosted ? owner() : null;
-  const current = () => !hosted || (sha256(fs.readFileSync(binding.file)) === binding.hash && owner().hash === binding.hash);
+  const current = () => !hosted || owner().hash === binding.hash;
   const session = await createLocalizationSession(options, hosted ? store : {
     snapshot: () => ({ value: validatePreferences({ locale: options.locale ?? 'zh-Hans', runtimeAutoLoad: options.runtimeAutoLoad !== false }) })
   }, (effective, controller, skipExisting) => createRuntimeHost(_input, { ...options, ...effective }, controller, {

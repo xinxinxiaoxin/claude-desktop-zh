@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
-import { defaultLayout } from '../../lib/discover.mjs';
+import { defaultLayout, runtimeSourceBinding } from '../../lib/discover.mjs';
 import { pruneRuntimeRuns } from './runtime-retention.mjs';
 import { withRuntimeLock } from '../../lib/runtime-lock.mjs';
 import { assertPlainDirectory, localeValue, readJSON, sha256, writeJSON } from '../../lib/common.mjs';
@@ -15,6 +15,7 @@ const canonical = value => JSON.stringify(value && typeof value === 'object'
   : value);
 const samePath = (a, b) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
 const UPDATE_POLL_MS = 15_000;
+const REDISCOVER_MS = 5 * 60_000;
 const CATALOG_RETRY_MS = 6 * 60 * 60 * 1000;
 const MAX_STARTUP_RETRIES = 3;
 const WATCHER_BUSY = 32;
@@ -141,51 +142,47 @@ export function createRuntimeHost(input, options, controller, dependencies = {})
     attemptedRevision = undefined;
     return true;
   }
-  function startWatcher(config, base, run, bundle, revision) {
+  function startWatcher(config, base, run, bundle, binding) {
+    const { revision } = binding;
     const stopFile = path.join(run, 'stop');
     // ExecutionPolicy is machine/user state: a Restricted policy makes every
     // -File launch fail before the script runs, which surfaced as a misleading
     // "watcher-start-failed". The command-line scope overrides process/user
     // policy for this child only and never changes system settings.
     const args = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', path.join(config.cwd, 'scripts', 'test-runtime-autoload.ps1'),
-      '-Manifest', bundle.automationManifest, '-Watch', '-ActivateClaude', '-BuildDirectory', path.join(run, 'bridge'),
+      '-Manifest', bundle.automationManifest, '-Watch', '-Hosted', '-ActivateClaude', '-BuildDirectory', path.join(run, 'bridge'),
       '-ParentProcessId', String(process.pid), '-ParentExecutable', process.execPath, '-ParentStartedBefore', new Date().toISOString(),
       '-RegistryFile', owner.file, '-RegistrySha256', owner.hash, '-StopFile', stopFile,
       '-SetupProfileDirectory', bundle.profileDirectory, '-SetupStateDirectory', path.join(base, 'setup-state'),
       '-SetupNodeExecutable', config.executable, '-SetupCliPath', config.cli];
     if (dependencies.skipClaudeStartedThrough) args.push('-SkipClaudeStartedThrough', dependencies.skipClaudeStartedThrough);
     if (dependencies.preferenceFile) args.push('-PreferenceFile', dependencies.preferenceFile, '-PreferenceHash', preferenceHash);
-    const child = startProcess('powershell.exe', args, { cwd: config.cwd, windowsHide: true, shell: false, stdio: ['ignore', 'pipe', 'pipe'] });
-    let resolveExit;
-    const active = { stopFile, finished: new Promise(resolve => { resolveExit = resolve; }), stopping: false };
+    let resolveExit, child, reachedWatching = false;
+    const active = { binding, rediscoverAt: Date.now() + REDISCOVER_MS,
+      stopFile, finished: new Promise(resolve => { resolveExit = resolve; }), stopping: false };
     watcher = active;
     publish({ ...current, state: 'starting', coverage: bundle.coverage });
-    let output = '', reachedWatching = false;
-    child.stdout.on('data', chunk => {
-      if (watcher !== active || active.stopping) return;
-      output = (output + chunk.toString()).slice(-32768);
-      let end;
-      while ((end = output.indexOf('\n')) >= 0) {
-        const line = output.slice(0, end).trim(); output = output.slice(end + 1);
-        if (line.startsWith('Watching original Claude')) {
-          reachedWatching = true;
-          restart = undefined;
-          publish({ ...current, state: 'watching', automaticNextLaunch: true });
-        } else if (line.startsWith('{')) {
-          try {
-            const result = JSON.parse(line);
-            if (result.state === 'WaitingForNormalExit') publish({ ...current, state: 'waiting-for-normal-exit', setupState: result.state, automaticNextLaunch: false });
-            else if (result.state === 'RuntimeSetupReady') publish({ ...current, setupState: result.state, setupChanged: result.changed === true, setupJournal: result.journal });
-            else if (result.state === 'LoadingLanguage') publish({ ...current, progress: 'loading', lastResult: undefined, lastApplicationPid: result.applicationPid });
-            else if (result.state === 'WaitingForClaude') publish({ ...current, progress: undefined, lastResult: undefined });
-            else if (typeof result.state === 'string') publish({ ...current, progress: undefined, lastResult: result.state, lastApplicationPid: result.applicationPid ?? 0 });
-          } catch { /* Only fixed JSON result lines are consumed. */ }
-        }
+    function message(line, preparing) {
+      if (line.startsWith('Watching original Claude')) {
+        reachedWatching = true;
+        restart = undefined;
+        publish({ ...current, state: 'watching', automaticNextLaunch: true });
+        return;
       }
-    });
-    child.stderr.on('data', () => {
-      if (watcher === active && !active.stopping) publish({ ...current, runnerReportedError: true });
-    });
+      let result;
+      try { result = JSON.parse(line); } catch { return; }
+      if (result?.state === 'SourceChanged') {
+        if (!options.sourceDirectory) active.rediscoverAt = 0;
+      } else if (result?.state === 'WatchPrepared') {
+        if (preparing && /^[a-f0-9]{32}$/.test(result.build) && ownsRegistry()) {
+          launch(path.join(run, 'bridge', result.build, 'RuntimeConsoleBridge.exe'), ['--supervise', result.settings]);
+        }
+      } else if (result?.state === 'WaitingForNormalExit') publish({ ...current, state: 'waiting-for-normal-exit', setupState: result.state, automaticNextLaunch: false });
+      else if (result?.state === 'RuntimeSetupReady') publish({ ...current, setupState: result.state, setupChanged: result.changed === true, setupJournal: result.journal });
+      else if (result?.state === 'LoadingLanguage') publish({ ...current, progress: 'loading', lastResult: undefined, lastApplicationPid: result.applicationPid });
+      else if (result?.state === 'WaitingForClaude') publish({ ...current, progress: undefined, lastResult: undefined });
+      else if (typeof result?.state === 'string') publish({ ...current, progress: undefined, lastResult: result.state, lastApplicationPid: result.applicationPid ?? 0 });
+    }
     function ended(exitCode) {
       if (watcher !== active) return;
       watcher = undefined;
@@ -204,15 +201,44 @@ export function createRuntimeHost(input, options, controller, dependencies = {})
       }
       resolveExit();
     }
-    child.once('error', () => ended());
-    child.once('exit', ended);
-    child.unref?.();
-    child.stdout.unref?.();
-    child.stderr.unref?.();
+    function launch(exe, argv) {
+      try { child = startProcess(exe, argv, { cwd: config.cwd, windowsHide: true, shell: false, stdio: ['ignore', 'pipe', 'pipe'] }); }
+      catch { ended(); return; }
+      const runner = child;
+      let output = '';
+      runner.stdout.on('data', chunk => {
+        output = (output + chunk.toString()).slice(-32768);
+        let end;
+        while ((end = output.indexOf('\n')) >= 0) {
+          if (runner !== child || watcher !== active || active.stopping) return;
+          message(output.slice(0, end).trim(), exe === 'powershell.exe');
+          output = output.slice(end + 1);
+        }
+      });
+      runner.stderr.on('data', () => {
+        if (runner === child && watcher === active && !active.stopping) publish({ ...current, runnerReportedError: true });
+      });
+      // The bootstrap can exit before its last stdout line reaches Bun.
+      runner.once('error', () => { if (runner === child) ended(); });
+      runner.once('close', code => { if (runner === child) ended(code); });
+      runner.unref?.();
+      runner.stdout.unref?.();
+      runner.stderr.unref?.();
+    }
+    launch('powershell.exe', args);
   }
   async function probeSource() {
+    // Stat the verified files in the existing host. Re-run discovery on drift,
+    // a different running Claude, or periodically for newly installed copies.
+    if (watcher && Date.now() < watcher.rediscoverAt) {
+      try {
+        const current = runtimeSourceBinding(watcher.binding.source);
+        if (current.revision === watcher.binding.revision) return current;
+      } catch { /* The CLI also handles restricted WindowsApps paths. */ }
+    }
     const binding = await controller.runtimeSource();
     if (!path.isAbsolute(binding.source) || !/^[a-f0-9]{64}$/.test(binding.revision)) throw new Error('Invalid runtime source identity.');
+    if (watcher) watcher.rediscoverAt = Date.now() + REDISCOVER_MS;
     return binding;
   }
   async function reconcile() {
@@ -258,7 +284,7 @@ export function createRuntimeHost(input, options, controller, dependencies = {})
       publish({ ...current, state: 'rebuilding' });
       return;
     }
-    startWatcher(controller.runtimeConfiguration(), base, run, bundle, binding.revision);
+    startWatcher(controller.runtimeConfiguration(), base, run, bundle, binding);
   }
   function cycle() {
     pending = reconcile().catch(error => {

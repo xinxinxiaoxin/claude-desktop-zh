@@ -213,6 +213,7 @@ export async function createLocalizationSession(options, store, makeRuntime, own
   await exclusive(() => { assertCurrent(); start(false); });
   return {
     paths: () => controller.paths(),
+    hasOriginalTransaction: () => controller.hasOriginalTransaction(),
     state: () => ({ ...controller.state(), busy: changing || controller.state().busy }),
     checkCurrent: assertCurrent,
     revision: () => revision,

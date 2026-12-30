@@ -1,6 +1,7 @@
 (async () => {
   // Keep magpie's page handshake alive after navigating to the local service.
   const embedded = globalThis.parent && globalThis.parent !== globalThis;
+  let visible = true, onVisible;
   if (embedded) {
     const parent = globalThis.parent;
     const paint = theme => {
@@ -11,7 +12,13 @@
     globalThis.addEventListener('message', event => {
       if (event.source !== parent || event.data?.magpie !== 1) return;
       if (event.data.event === 'theme') paint(event.data.data);
-      else if (event.data.id === 96001) paint(event.data.result);
+      else if (event.data.id === 96001) {
+        paint(event.data.result);
+        visible = event.data.result?.visible !== false;
+      } else if (event.data.event === 'visibility') {
+        visible = !!event.data.data?.visible;
+        if (visible) onVisible?.();
+      }
     });
     parent.postMessage({ magpie: 1, id: 96001, method: 'hello' }, '*');
   }
@@ -70,6 +77,12 @@
           !url.username && !url.password && !url.search) {
         const nextToken = new URLSearchParams(url.hash.slice(1)).get('token');
         if (validToken(nextToken) && nextToken !== previousToken) {
+          // Multiple hosts can briefly publish different ports during a reload.
+          // Once the frame navigates to a retired port it can no longer retry.
+          if (previousToken) {
+            await new Promise(resolve => setTimeout(resolve, 300));
+            if (await readSession() !== url.href) continue;
+          }
           const next = new URLSearchParams({ token: nextToken, frame: '1' });
           if (embedded) next.set('page', entry.href);
           if (previousToken) {
@@ -195,7 +208,7 @@
     }
   }
   try {
-    const state = await api('/api/state');
+    const state = await api('/api/state?view=settings');
     const version = document.getElementById('plugin-version');
     version.textContent = '版本 ' + state.version;
     version.hidden = false;
@@ -207,7 +220,7 @@
     const refresh = el('refresh-maintenance'), runtimeStatus = el('runtime-status'), resourceStatus = el('resource-status'), patchStatus = el('patch-status');
     const stage = el('live-stage'), dialog = el('confirm-action');
     let preferences = { method: 'runtime', ...state.preferences };
-    let resources = 'unknown', transaction = {}, thirdParty = {}, source = state.paths.source, runtime, phase;
+    let resources = 'unknown', transaction = {}, thirdParty = {}, source = state.paths.source, runtime = state.runtime, phase;
     let checking, polling = false, operation = '';
     const runtimeLabels = {
       'not-started': '等待准备', preparing: '正在准备语言包', rebuilding: '正在重建语言包',
@@ -326,7 +339,7 @@
       return checking;
     };
     async function poll() {
-      if (document.hidden || polling || checking || reconnecting) return;
+      if (!visible || document.hidden || polling || checking || reconnecting) return;
       polling = true;
       const requested = revision;
       try {
@@ -339,16 +352,31 @@
       finally { polling = false; }
     }
     refresh.addEventListener('click', refreshMaintenance);
-    const list = document.createElement('dl');
-    for (const [key, label] of Object.entries(labels)) {
-      if (!copyMode && key === 'root') continue;
-      const term = document.createElement('dt'), value = document.createElement('dd');
-      term.textContent = label;
-      const raw = state.paths[key];
-      value.textContent = Array.isArray(raw) ? (raw.join('\n') || '未找到') : (raw || '未找到');
-      list.append(term, value);
+    const details = document.querySelector('details.paths');
+    let readingPaths = false;
+    async function showPaths() {
+      if (!details.open || readingPaths) return;
+      readingPaths = true;
+      el('paths').textContent = '正在读取…';
+      try {
+        const paths = copyMode ? state.paths : (await api('/api/state')).paths;
+        const list = document.createElement('dl');
+        for (const [key, label] of Object.entries(labels)) {
+          if (!copyMode && key === 'root') continue;
+          const term = document.createElement('dt'), value = document.createElement('dd');
+          term.textContent = label;
+          const raw = paths[key];
+          value.textContent = Array.isArray(raw) ? (raw.join('\n') || '未找到') : (raw || '未找到');
+          list.append(term, value);
+        }
+        el('paths').replaceChildren(list);
+      } catch (error) { el('paths').textContent = error.message; }
+      finally { readingPaths = false; }
     }
-    document.getElementById('paths').append(list);
+    details.addEventListener('toggle', showPaths);
+    if (details.open) void showPaths();
+    const needsMaintenance = () => !copyMode && (preferences.method !== 'runtime' || state.hasOriginalTransaction ||
+      tabs[1].getAttribute('aria-selected') === 'true');
     reflectPreferences();
     status.textContent = !state.canSave ? '请从喜鹊插件入口打开页面后更改设置。' :
       hash.get('reconnected') === '1' ? '已重新连接。请核对当前设置后再操作。' : '';
@@ -361,7 +389,8 @@
           method: 'POST', body: JSON.stringify({ ...next, confirmMethod })
         });
         preferences = saved; revision = savedRevision;
-        await refreshMaintenance();
+        if (needsMaintenance()) await refreshMaintenance();
+        else await poll();
       } catch (error) { if (!reconnecting) status.textContent = '保存失败。' + error.message; }
       finally { busy = false; operation = ''; phase = undefined; reflectPreferences(); }
     };
@@ -444,7 +473,8 @@
         }
       });
     }
-    if (!copyMode) await refreshMaintenance();
+    if (needsMaintenance()) await refreshMaintenance();
+    onVisible = poll;
     const timer = globalThis.setInterval?.(poll, 1200);
     globalThis.addEventListener?.('pagehide', () => globalThis.clearInterval?.(timer), { once: true });
     const pending = state.jobs?.find(job => job.state === 'running');

@@ -2,7 +2,7 @@
 
 默认吉祥物为橘色长发的 Q 版 Claude 娘，手持放大镜与书，搭配大号“译”字气泡。
 
-![Claude 中文吉祥物](images/claude-mascot.png)
+![Claude 中文吉祥物](https://raw.githubusercontent.com/xinxinxiaoxin/claude-desktop-zh/main/docs/images/claude-mascot.png)
 
 原图为透明 PNG；插件图标为256×256，存于 assets/logo.png 和 integrations/magpie/page/icon.png，包元数据内嵌同一图标。
 

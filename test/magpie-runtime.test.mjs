@@ -21,6 +21,7 @@ function fixture(t, options = {}) {
 }
 function fakeChild() {
   const child = new EventEmitter();
+  child.on('exit', code => child.emit('close', code));
   child.stdout = new PassThrough(); child.stderr = new PassThrough(); child.unref = () => {};
   child.kill = () => { throw new Error('Must stop normally'); };
   return child;

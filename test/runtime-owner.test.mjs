@@ -5,14 +5,18 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { sha256 } from '../lib/common.mjs';
+import { runtimeSourceBinding } from '../lib/discover.mjs';
+import { createRuntimeHost } from '../integrations/magpie/runtime-host.mjs';
+import { buildBridge } from './bridge-fixture.mjs';
 
 test('watcher retries before submission, remembers each HWND, and handles a reopened window or a reused PID',
   { skip: process.platform !== 'win32' }, t => {
     const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'zh-window-poll-'));
     t.after(() => fs.rmSync(scratch, { recursive: true, force: true }));
+    const { native } = buildBridge(scratch);
     const run = (...options) => {
       const result = spawnSync('powershell.exe', ['-NoProfile','-NonInteractive','-File',
-        path.resolve('test/window-watch-fixture.ps1'), path.resolve('scripts/test-runtime-autoload.ps1'), scratch, ...options],
+        path.resolve('test/window-watch-fixture.ps1'), native, ...options],
         { windowsHide: true, encoding: 'utf8', timeout: 10000 });
       assert.equal(result.status, 0, result.stderr || result.stdout);
       return JSON.parse(result.stdout);
@@ -73,72 +77,62 @@ test('parent-bound watcher stops naturally when registry changes, with an inert 
     fs.rmSync(root, { recursive: true, force: true });
   });
 
-test('replacement watcher skips processes present at a preference save, even with a reused PID',
+test('host transfers ownership to the compiled watcher and revokes it on preference changes',
   { skip: process.platform !== 'win32', timeout: 30000 }, async t => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'zh-preference-watcher-'));
-    const registry = path.join(root, 'plugins.json'), payload = path.join(root, 'payload.js');
-    const manifest = path.join(root, 'bundle.json'), stop = path.join(root, 'stop');
-    const wrapper = path.join(root, 'mock-processes.ps1');
-    const newLaunch = path.join(root, 'new-launch');
-    const cutoff = '639305767399865988';
-    fs.writeFileSync(registry, '{"plugins":[]}');
-    fs.utimesSync(registry, new Date('2000-01-01T00:00:00Z'), new Date('2000-01-01T00:00:00Z'));
-    fs.writeFileSync(payload, 'inert fixture');
-    // Record when the real watcher reaches window discovery for the fake PID.
-    const executable = path.join(root, 'nonexistent-app', 'Claude.exe');
-    fs.writeFileSync(manifest, JSON.stringify({version: 1, locale: 'zh-Hans', payload, sourceExecutable: executable,
-      payloadSha256: sha256(fs.readFileSync(payload)), successMarker: 'CLAUDE_ZH_APPLIED_' + 'd'.repeat(32)}));
-    fs.writeFileSync(wrapper, `
-function Get-Process {
-  param([string]$Name,[int]$Id,[string]$ErrorAction)
-  if ($Name -ne 'Claude') { return Microsoft.PowerShell.Management\\Get-Process -Id $Id -ErrorAction $ErrorAction }
-  $ticks=[long]$env:ZH_TEST_CUTOFF
-  if (Test-Path -LiteralPath $env:ZH_TEST_NEW_LAUNCH) { $ticks++ }
-  $item=[pscustomobject]@{ Id=42; Path=$env:ZH_TEST_EXE; StartTime=[datetime]::new($ticks,[DateTimeKind]::Utc) }
-  $item | Add-Member -MemberType ScriptProperty -Name MainWindowHandle -Value {
-    [IO.File]::WriteAllText(($env:ZH_TEST_NEW_LAUNCH+'.observed'),$this.StartTime.Ticks.ToString())
-    return [IntPtr]::Zero
-  }
-  $item
-}
-& $env:ZH_TEST_SCRIPT @args
-`);
-    const build = path.join(root, 'build');
-    const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-File', wrapper,
-      '-Manifest', manifest, '-BuildDirectory', build, '-Watch',
-      '-ParentProcessId', String(process.pid), '-ParentExecutable', process.execPath, '-ParentStartedBefore', new Date().toISOString(),
-      '-RegistryFile', registry, '-RegistrySha256', sha256(fs.readFileSync(registry)), '-StopFile', stop, '-SkipClaudeStartedThrough', cutoff],
-      { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env,
-        ZH_TEST_SCRIPT: path.resolve('scripts/test-runtime-autoload.ps1'), ZH_TEST_CUTOFF: cutoff,
-        ZH_TEST_EXE: executable, ZH_TEST_NEW_LAUNCH: newLaunch } });
-    let stdout = '', stderr = '';
-    child.stdout.on('data', chunk => { stdout += chunk; });
-    child.stderr.on('data', chunk => { stderr += chunk; });
-    const closed = new Promise(resolve => child.once('close', resolve));
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'zh-监听-'));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 }));
+    const registry = path.join(root, 'plugins.json'), preferenceFile = path.join(root, 'preferences.json');
+    fs.writeFileSync(registry, JSON.stringify({ plugins: [{ spec: process.cwd() }] }));
+    fs.utimesSync(registry, new Date(0), new Date(0));
+    fs.writeFileSync(preferenceFile, '{}');
+    const profile = path.join(root, 'profile');
+    const id = 'a'.repeat(36);
+    fs.mkdirSync(path.join(profile, 'configLibrary'), { recursive: true });
+    fs.writeFileSync(path.join(profile, 'claude_desktop_config.json'), '{"deploymentMode":"3p"}');
+    fs.writeFileSync(path.join(profile, 'configLibrary', '_meta.json'), JSON.stringify({ appliedId: id }));
+    fs.writeFileSync(path.join(profile, 'configLibrary', id + '.json'), '{"inferenceProvider":"gateway"}');
+    fs.writeFileSync(path.join(profile, 'developer_settings.json'), '{"allowDevTools":true}');
+    const sourceExecutable = path.join(root, 'Claude.exe');
+    fs.writeFileSync(sourceExecutable, 'fixture');
+    const cutoff = '639000000000000001';
+    let probes = 0;
+    const controller = {
+      runtimeConfiguration: () => ({ cwd: process.cwd(), executable: process.execPath, cli: path.resolve('bin/claude-3p-zh.mjs') }),
+      runtimeSource: async () => { probes++; return runtimeSourceBinding(root); },
+      prepareRuntime: async payload => {
+        fs.writeFileSync(payload, 'fixture');
+        const automationManifest = payload + '.json';
+        fs.writeFileSync(automationManifest, JSON.stringify({ version: 1, locale: 'zh-Hans', payload, sourceExecutable,
+          payloadSha256: sha256('fixture'), successMarker: 'CLAUDE_ZH_APPLIED_' + 'd'.repeat(32) }));
+        return { automationManifest, profileDirectory: profile };
+      }
+    };
+    const children = [];
+    const host = createRuntimeHost({ directory: root }, {}, controller, {
+      runtimeDirectory: path.join(root, 'runtime'), preferenceFile, skipClaudeStartedThrough: cutoff, pollIntervalMs: 100,
+      spawn: (...args) => { const child = spawn(...args); children.push(child); return child; }
+    });
     async function waitFor(check) {
-      for (let i = 0; i < 200; i++) {
+      for (let i = 0; i < 250; i++) {
         if (check()) return;
-        if (child.exitCode !== null) break;
         await new Promise(resolve => setTimeout(resolve, 50));
       }
-      assert.fail(stderr || stdout || 'Watcher did not reach expected state');
+      assert.fail(JSON.stringify(host.state()));
     }
     try {
-      await waitFor(() => stdout.includes('Watching original Claude'));
-      const file = path.join(build, fs.readdirSync(build)[0], 'result.json');
-      const readReport = () => JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
-      await new Promise(resolve => setTimeout(resolve, 2500));
-      const before = readReport();
-      assert.equal(before.skipClaudeStartedThrough, cutoff);
-      assert.deepEqual(before.events, []);
-      assert.equal(fs.readFileSync(newLaunch + '.observed','utf8'), cutoff);
-      fs.writeFileSync(newLaunch, '');
-      await waitFor(() => fs.readFileSync(newLaunch + '.observed','utf8') === String(BigInt(cutoff) + 1n));
-      assert.equal(fs.readFileSync(newLaunch + '.observed','utf8'), String(BigInt(cutoff) + 1n));
-      assert.deepEqual(readReport().events, []);
-    } finally {
-      fs.writeFileSync(stop, 'Normal test cleanup.');
-      await closed;
-      fs.rmSync(root, { recursive: true, force: true });
-    }
+      await host.start();
+      await waitFor(() => host.state().state === 'watching' && children[0].exitCode === 0);
+      assert.equal(children.length, 2);
+      assert.equal(path.basename(children[1].spawnfile), 'RuntimeConsoleBridge.exe');
+      assert.equal(host.state().setupState, 'RuntimeSetupReady');
+      assert.equal(probes, 2, 'unchanged files use in-process revision checks');
+      const bridge = path.join(host.state().reportDirectory, 'bridge');
+      const file = path.join(bridge, fs.readdirSync(bridge)[0], 'result.json');
+      fs.writeFileSync(preferenceFile, '{"locale":"zh-Hant"}');
+      await waitFor(() => children[1].exitCode === 0);
+      const report = JSON.parse(fs.readFileSync(file, 'utf8'));
+      assert.equal(report.skipClaudeStartedThrough, cutoff);
+      assert.deepEqual(report.events, []);
+      assert.ok(report.finishedAt);
+    } finally { await host.stopped(); }
   });

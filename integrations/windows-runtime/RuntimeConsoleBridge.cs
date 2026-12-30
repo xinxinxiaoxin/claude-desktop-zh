@@ -273,14 +273,27 @@ public static class RuntimeConsoleBridge {
         return button!=IntPtr.Zero && NativeOpenIdentity(IsChild(dialog,button),IsWindowVisible(button),IsWindowEnabled(button),(int)Pid(button)==pid,GetDlgCtrlID(button),ClassName(button));
     }
     public static bool MayActivate(int matches,int dialogs,int tools) { return matches==1 && dialogs==0 && tools>=0 && tools<=1; }
-    static int ParentId(int pid) {
+    static IEnumerable<PROCESSENTRY32> ProcessEntries() {
         IntPtr snapshot=CreateToolhelp32Snapshot(2,0);
-        if(snapshot==new IntPtr(-1))return 0;
+        if(snapshot==new IntPtr(-1))yield break;
         try {
             var entry=new PROCESSENTRY32(); entry.size=(uint)Marshal.SizeOf(typeof(PROCESSENTRY32));
-            if(Process32First(snapshot,ref entry))do { if(entry.pid==pid)return (int)entry.parentPid; } while(Process32Next(snapshot,ref entry));
-            return 0;
+            if(Process32First(snapshot,ref entry))do { yield return entry; } while(Process32Next(snapshot,ref entry));
         } finally { CloseHandle(snapshot); }
+    }
+    static int ParentId(int pid) {
+        foreach(var entry in ProcessEntries()) if(entry.pid==pid)return (int)entry.parentPid;
+        return 0;
+    }
+    internal static List<Process> ClaudeProcesses() {
+        // Avoid building .NET thread and process records for every unrelated app.
+        var result=new List<Process>();
+        foreach(var entry in ProcessEntries()) {
+            if(!String.Equals(entry.exe,"Claude.exe",StringComparison.OrdinalIgnoreCase))continue;
+            try { result.Add(Process.GetProcessById((int)entry.pid)); }
+            catch(ArgumentException) { /* The browser or helper already exited. */ }
+        }
+        return result;
     }
     public static bool MayUseDialog(bool standard,bool browserOwner,bool sameExe,bool sameGeneration,bool rootOrDirectChild) {
         return standard && browserOwner && sameExe && sameGeneration && rootOrDirectChild;
@@ -559,7 +572,7 @@ public static class RuntimeConsoleBridge {
         }
         return "DevToolsMenuNotAvailable";
     }
-    static bool ProcessIdentity(Process process,string exe,long started) {
+    internal static bool ProcessIdentity(Process process,string exe,long started) {
         try { process.Refresh(); return !process.HasExited && process.StartTime.ToUniversalTime().Ticks==started
             && String.Equals(Path.GetFullPath(process.MainModule.FileName),exe,StringComparison.OrdinalIgnoreCase); }
         catch { return false; }
@@ -1057,6 +1070,7 @@ public static class RuntimeConsoleBridge {
     }
     [STAThread] public static int Main(string[] args) {
         try {
+            if(args.Length==2 && args[0]=="--supervise") return RuntimeWatcher.Start(args[1]);
             if((args.Length==1 || args.Length==2) && args[0]=="--self-test") { SelfTest(args.Length==2?Int32.Parse(args[1]):0); Console.WriteLine("{\"state\":\"SelfTestPassed\",\"cases\":"+checks+",\"uiActions\":0}"); return 0; }
             if(args.Length==6 && args[0]=="--classify-window") {
                 using(var target=Process.GetProcessById(Int32.Parse(args[2]))) {

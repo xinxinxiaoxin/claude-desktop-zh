@@ -2,7 +2,10 @@
 
 This directory contains an unmodified copy of the Windows installer and the
 Simplified/Traditional Chinese resources used by the optional built-in patch
-mode.
+mode. The larger JSON resources are stored as lossless Brotli streams with
+the suffix .br. Runtime loading reads the selected language in memory. The
+explicit patch action restores the original files in a temporary directory
+for the duration of the installer.
 
 - Upstream: https://github.com/javaht/claude-desktop-zh-cn
 - Commit: `f23b0292646bdd912f759cec1096d9814ebb01ef`

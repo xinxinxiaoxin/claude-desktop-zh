@@ -13,7 +13,7 @@ test('unified page saves preferences, handles failures, and switches panels with
   await vm.runInNewContext(app, {
     ...ui, URLSearchParams, location: { hash: '#token=' + 'a'.repeat(64), pathname: '/' }, history: { replaceState() {} },
     parent: { postMessage: value => messages.push(value) }, addEventListener() {},
-    fetch: async (url, init) => { calls.push({url,init}); return { ok: !fail, json: async () => url === '/api/state' ? { version: '1.1.1-local.3', paths: { mode: 'original', allowWrites: true }, preferences: { locale: 'zh-Hans', runtimeAutoLoad: true }, canSave: true } :
+    fetch: async (url, init) => { calls.push({url,init}); return { ok: !fail, json: async () => url === '/api/state?view=settings' ? { version: '1.1.1-local.3', paths: { mode: 'original', allowWrites: true }, preferences: { locale: 'zh-Hans', runtimeAutoLoad: true }, canSave: true } :
       url === '/api/maintenance' ? { resources: 'protected', runtime: { state: 'watching', lastResult: 'Applied' } } :
         url === '/api/preferences' && !fail ? JSON.parse(init.body) : {error:'Unavailable'} }; }
   });
@@ -25,7 +25,7 @@ test('unified page saves preferences, handles failures, and switches panels with
   assert.equal(ui.tabs[1].attributes['aria-selected'], 'true');
   assert.equal(ui.panels[0].attributes.hidden, 'until-found');
   await e('refresh-maintenance').click();
-  assert.equal(calls.length, 3);
+  assert.equal(calls.length, 2);
   assert.equal(calls[1].init.method, undefined);
   assert.match(e('runtime-status').textContent, /已加载中文/);
   assert.match(e('resource-status').textContent, /不可改写/);
@@ -59,13 +59,15 @@ test('unified page saves preferences, handles failures, and switches panels with
 
 test('visible stage prioritizes loading and follows the final result without rechecking application files', async () => {
   const ui = pageFixture(), calls = [];
-  let poll, runtime = { state: 'watching', coverage: { base: { matched: 918, total: 1000 }, dynamic: { matched: 42, total: 42 } } };
+  let poll, message, runtime = { state: 'watching', coverage: { base: { matched: 918, total: 1000 }, dynamic: { matched: 42, total: 42 } } };
+  const parent = { postMessage() {} };
   await vm.runInNewContext(app, {
     ...ui, URLSearchParams, location: { hash: '#token=' + 'a'.repeat(64), pathname: '/' }, history: { replaceState() {} },
+    parent, addEventListener(name, callback) { if (name === 'message') message = callback; },
     setInterval(callback) { poll = callback; },
     fetch: async url => {
       calls.push(url);
-      const result = url === '/api/state' ? { paths: { mode: 'original' }, preferences: { locale: 'zh-Hans', runtimeAutoLoad: true }, canSave: true } :
+      const result = url === '/api/state?view=settings' ? { paths: { mode: 'original' }, runtime, preferences: { locale: 'zh-Hans', runtimeAutoLoad: true }, canSave: true } :
         url === '/api/maintenance' ? { resources: 'protected', runtime } : { runtime };
       return { ok: true, json: async () => result };
     }
@@ -74,13 +76,20 @@ test('visible stage prioritizes loading and follows the final result without rec
   assert.equal(ui.elements.get('method').disabled, false);
   assert.match(stage.textContent, /已就绪/);
   assert.match(ui.elements.get('coverage').textContent, /91.80%.*918\/1000.*42\/42/);
+  const visibility = visible => message({ source: parent, data: { magpie: 1, event: 'visibility', data: { visible } } });
+  visibility(false);
+  await poll();
+  assert.deepEqual(calls, ['/api/state?view=settings']);
+  visibility(true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.at(-1), '/api/runtime');
   runtime = { state: 'watching', progress: 'loading', lastResult: 'Applied' };
   await poll(); assert.match(stage.textContent, /正在加载/);
   runtime = { state: 'watching', lastResult: 'FocusChanged' };
   await poll(); assert.match(stage.textContent, /FocusChanged/);
   runtime = { state: 'watching', lastResult: 'Applied' };
   await poll(); assert.match(stage.textContent, /已加载中文/);
-  assert.equal(calls.filter(url => url === '/api/maintenance').length, 1);
+  assert.equal(calls.filter(url => url === '/api/maintenance').length, 0);
 });
 
 test('method selection waits for confirmation and saves without starting or writing to the application', async () => {
@@ -97,7 +106,7 @@ test('method selection waits for confirmation and saves without starting or writ
         if (saved.method !== preferences.method) assert.equal(confirmMethod, saved.method);
         preferences = saved;
       }
-      const result = url === '/api/state' ? { paths: { mode: 'original', allowWrites: true }, preferences, canSave: true } :
+      const result = url === '/api/state?view=settings' ? { paths: { mode: 'original', allowWrites: true }, preferences, canSave: true } :
         url === '/api/maintenance' ? { resources: 'protected', transaction: { status: 'not-installed' } } : preferences;
       return { ok: true, json: async () => result };
     }
@@ -146,7 +155,7 @@ test('built-in patch mode offers apply and restore only after exact confirmation
     setTimeout: callback => { callback(); },
     fetch: async (url, init) => {
       calls.push({ url, init });
-      const body = url === '/api/state' ? { paths: { mode: 'original', allowWrites: true, source: 'C:\\Claude\\app' }, preferences, canSave: true } :
+      const body = url === '/api/state?view=settings' ? { paths: { mode: 'original', allowWrites: true, source: 'C:\\Claude\\app' }, preferences, canSave: true } :
         url === '/api/maintenance' ? { resources: 'protected', thirdParty: {
           mode: 'third-party', supported: true, status: 'installed', locale: 'zh-Hans',
           source: 'C:\\Claude\\app', backupDirectory: 'C:\\Claude\\app\\resources\\.zh-cn-backups\\20261126',
@@ -202,7 +211,7 @@ async function renderEmbedded(address, { fetch, publication, buttons } = {}) {
     removeEventListener(type, listener) { if (type === 'message') listeners.delete(listener); },
     setInterval(callback) { poll = callback; },
     setTimeout(callback, timeout) {
-      if (timeout === 1000) { queueMicrotask(callback); return; }
+      if (timeout === 1000 || timeout === 300) { queueMicrotask(callback); return; }
       return setTimeout(callback, timeout);
     }, clearTimeout
   });
@@ -230,11 +239,11 @@ test('a lost save response reconnects to fresh state without replaying the write
       preferences = saved;
       if (writes.length === 1) return { ok: true, json: async () => { throw new TypeError('Connection closed'); } };
     }
-    const body = url === '/api/state' ? { paths: { mode: 'original', allowWrites: true }, preferences, canSave: true } :
+    const body = url === '/api/state?view=settings' ? { paths: { mode: 'original', allowWrites: true }, preferences, canSave: true } :
       url === '/api/maintenance' ? { resources: 'protected', transaction: { status: 'not-installed' } } : preferences;
     return { ok: true, json: async () => body };
   };
-  const publications = [publishedURL('a'), null, publishedURL('b')];
+  const publications = [publishedURL('a'), null, publishedURL('c'), publishedURL('b'), publishedURL('b'), publishedURL('b')];
   const old = await renderEmbedded(first, { fetch, publication: () => publications.shift() });
   old.get('runtime-auto').checked = false;
   await old.get('runtime-auto').events.change();
@@ -243,7 +252,7 @@ test('a lost save response reconnects to fresh state without replaying the write
   await new Promise(setImmediate);
   assert.equal(old.navigations.length, 1);
   assert.equal(publications.length, 0);
-  assert.equal(old.assetRequests.length, 3);
+  assert.equal(old.assetRequests.length, 6);
   for (const request of old.assetRequests) {
     assert.equal(request.origin, new URL(entryURL).origin);
     assert.equal(request.pathname, new URL('.runtime-session/current.js', entryURL).pathname);

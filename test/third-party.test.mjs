@@ -51,6 +51,12 @@ test('third-party apply and restore use the pinned launcher and record recoverab
     assertStopped: async () => { calls.push('stopped-before-apply'); },
     runLauncher: async (...args) => {
       calls.push(args);
+      const resources = path.join(args[5], '..', 'resources');
+      assert.equal(fs.readdirSync(resources).length, 14);
+      for (const locale of ['CN', 'TW']) {
+        const catalog = JSON.parse(fs.readFileSync(path.join(resources, 'frontend-zh-' + locale + '.json')));
+        assert.equal(catalog.pyTWlkS60A, locale === 'CN' ? '搜索设置' : '搜尋設定');
+      }
       markInstalled(f.resources);
       return { exitCode: 0, log: 'apply.log' };
     }
@@ -60,6 +66,7 @@ test('third-party apply and restore use the pinned launcher and record recoverab
   assert.deepEqual(calls[0], 'stopped-before-apply');
   assert.deepEqual(calls[1].slice(0, 2), ['install', 'zh-CN']);
   assert.equal(calls[1][2], f.source);
+  assert.equal(fs.existsSync(path.dirname(calls[1][5])), false);
   const state = JSON.parse(fs.readFileSync(path.join(f.stateDirectory, 'third-party-state.json'), 'utf8'));
   assert.equal(state.status, 'installed');
   assert.equal(state.backupDirectory, path.join(f.resources, '.zh-cn-backups', '20261126-120000'));

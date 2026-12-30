@@ -1,6 +1,6 @@
 {
   "name": "magpie-claude-zh-xinxin",
-  "version": "1.4.1",
+  "version": "1.4.2",
   "description": "Claude Desktop 第三方模式启动时自动汉化，显示词库匹配率，资源不足时自动更新简繁体词库。",
   "type": "module",
   "main": "./integrations/magpie/server.mjs",
@@ -53,6 +53,7 @@
   "files": [
     "bin",
     "lib",
+    "!lib/profile-*.mjs",
     "integrations",
     "vendor/javaht",
     "assets/logo.png",
@@ -63,9 +64,6 @@
     "docs/magpie.md",
     "docs/third-party-patch.md",
     "docs/macos.md",
-    "docs/images/claude-settings-zh.png",
-    "docs/images/magpie-plugin-settings.png",
-    "docs/images/claude-language-choice.png",
     "README.md",
     "LICENSE",
     "NOTICE"

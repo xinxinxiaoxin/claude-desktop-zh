@@ -108,7 +108,10 @@ export function createWorkbench(options = {}, runProcess, sharedController, sett
       return send(response, 409, { error: '汉化设置已更改，请重新打开插件页。' });
     }
     if (request.method === 'GET' && target.pathname === '/api/state') {
-      return send(response, 200, { version, revision: settings.revision?.(), paths: await controller.paths(), sync: controller.state(), jobs: [...jobs.values()],
+      const settingsOnly = target.searchParams.get('view') === 'settings' && options.mode !== 'copy';
+      const paths = settingsOnly ? { mode: 'original', allowWrites: options.allowWrites !== false } : await controller.paths();
+      return send(response, 200, { version, revision: settings.revision?.(), paths, sync: controller.state(), jobs: [...jobs.values()],
+        runtime: runtimeState(), hasOriginalTransaction: controller.hasOriginalTransaction?.(),
         preferences: settings.get?.() ?? { locale: options.locale ?? 'zh-Hans', runtimeAutoLoad: options.runtimeAutoLoad !== false, method: 'runtime' },
         canSave: typeof settings.save === 'function' });
     }
